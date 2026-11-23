@@ -296,7 +296,7 @@ SHOW_HOST_API bool show_host_set_audience_hud_state(ShowHostHandle handle,
 SHOW_HOST_API bool show_host_notify_playback_action(
         ShowHostHandle handle, std::uint32_t action, std::uint64_t sequence) {
     auto* host = as_host(handle);
-    if (!host || !host->window || action > SHOW_HOST_HUD_ACTION_VOLUME_DOWN || !sequence) return false;
+    if (!host || !host->window || action > SHOW_HOST_HUD_ACTION_PITCH_DOWN || !sequence) return false;
     try {
         const auto kind = static_cast<HostHudAction>(action);
         auto previous = host->hud.action.load();

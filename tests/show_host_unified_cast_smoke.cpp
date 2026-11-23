@@ -667,6 +667,8 @@ int wmain(int argc, wchar_t** argv) {
         expect(show_host_set_audience_hud_state(host, &hud), "shrink list while Cast is paused");
         action(SHOW_HOST_HUD_ACTION_ACCOMPANIMENT);
         action(SHOW_HOST_HUD_ACTION_VOLUME_DOWN);
+        action(SHOW_HOST_HUD_ACTION_PITCH_UP);
+        action(SHOW_HOST_HUD_ACTION_PITCH_DOWN);
     }
     std::this_thread::sleep_for(test_hud ? 3300ms : 2000ms);
     auto paused = client.counts();

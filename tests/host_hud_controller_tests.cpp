@@ -34,7 +34,9 @@ int main() {
         expect(evaluate_host_hud_action(&event, 1003.1).opacity == 0, "clear removes persistent action");
     }
     for (const auto kind : {HostHudAction::vocal, HostHudAction::accompaniment,
-                           HostHudAction::volume_up, HostHudAction::volume_down}) {
+                           HostHudAction::volume_up, HostHudAction::volume_down,
+                           HostHudAction::pitch_up, HostHudAction::pitch_down}) {
+        expect(is_host_hud_audio_action(kind), "audio adjustment retains paused fallback");
         const HostHudActionEvent paused{kind, 1, 60, true};
         const auto visible = evaluate_host_hud_action(&paused, 62.999);
         expect(visible.action == kind && visible.opacity == 1

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cmath>
+#include <optional>
 #include <string_view>
 
 namespace {
@@ -17,7 +18,8 @@ constexpr float kSide = 128;
 constexpr float kGap = 24;
 constexpr struct {
     std::wstring_view label;
-    HostHudIcon icon;
+    std::optional<HostHudIcon> icon;
+    std::wstring_view symbol{};
 } kTiles[] = {
     {L"播放", HostHudIcon::play},
     {L"暂停", HostHudIcon::pause},
@@ -27,8 +29,10 @@ constexpr struct {
     {L"伴奏", HostHudIcon::accompaniment},
     {L"音量＋", HostHudIcon::volume_up},
     {L"音量－", HostHudIcon::volume_down},
+    {L"升调", std::nullopt, L"\u266f"},
+    {L"降调", std::nullopt, L"\u266d"},
 };
-static_assert(std::size(kTiles) == static_cast<std::size_t>(HostHudAction::volume_down));
+static_assert(std::size(kTiles) == static_cast<std::size_t>(HostHudAction::pitch_down));
 }
 
 struct HostHudActionRenderer::Impl {
@@ -48,6 +52,7 @@ struct HostHudActionRenderer::Impl {
         ComPtr<ID2D1SolidColorBrush> brush;
         ComPtr<IDWriteFactory> fonts;
         ComPtr<IDWriteTextFormat> format;
+        ComPtr<IDWriteTextFormat> symbol_format;
         if (FAILED(context->CreateSolidColorBrush(D2D1::ColorF(0x0e121a, .94F), &brush))
                 || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
                     __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(fonts.GetAddressOf())))
@@ -57,6 +62,15 @@ struct HostHudActionRenderer::Impl {
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const auto& design = kTiles[index];
+        if (!design.symbol.empty()) {
+            if (FAILED(fonts->CreateTextFormat(L"Segoe UI Symbol", nullptr,
+                    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 52, L"en-US", &symbol_format))) return false;
+            symbol_format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            symbol_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            symbol_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
         tile.surface.begin_draw();
         tile.surface.clear({0, 0, 0, 0});
         const auto scale = pixels / kSide;
@@ -66,8 +80,14 @@ struct HostHudActionRenderer::Impl {
         brush->SetColor(D2D1::ColorF(1, 1, 1, .12F));
         context->DrawRoundedRectangle(box, brush.Get(), 1);
         HostHudSvgIcons icons;
-        const auto& design = kTiles[index];
-        static_cast<void>(icons.draw(context, design.icon, 45, 24, 38));
+        if (design.icon) {
+            static_cast<void>(icons.draw(context, *design.icon, 45, 24, 38));
+        } else {
+            brush->SetColor(D2D1::ColorF(0x06b6d4));
+            context->DrawText(design.symbol.data(), static_cast<UINT32>(design.symbol.size()),
+                symbol_format.Get(), D2D1::RectF(0, 14, kSide, 72),
+                brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
         brush->SetColor(D2D1::ColorF(0xf8fafc));
         context->DrawText(design.label.data(), static_cast<UINT32>(design.label.size()), format.Get(),
             D2D1::RectF(0, 74, kSide, 106), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);

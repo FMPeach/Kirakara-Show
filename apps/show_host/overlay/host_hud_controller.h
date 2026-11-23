@@ -34,10 +34,11 @@ struct HostHudAppearance {
 
 enum class HostHudAction : std::uint32_t {
     none, play, pause, replay, skip, vocal, accompaniment, volume_up, volume_down,
+    pitch_up, pitch_down,
 };
 
 [[nodiscard]] constexpr bool is_host_hud_audio_action(HostHudAction action) noexcept {
-    return action >= HostHudAction::vocal && action <= HostHudAction::volume_down;
+    return action >= HostHudAction::vocal && action <= HostHudAction::pitch_down;
 }
 
 struct HostHudActionEvent {

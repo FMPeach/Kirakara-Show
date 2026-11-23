@@ -34,6 +34,8 @@ enum {
     SHOW_HOST_HUD_ACTION_ACCOMPANIMENT = 6,
     SHOW_HOST_HUD_ACTION_VOLUME_UP = 7,
     SHOW_HOST_HUD_ACTION_VOLUME_DOWN = 8,
+    SHOW_HOST_HUD_ACTION_PITCH_UP = 9,
+    SHOW_HOST_HUD_ACTION_PITCH_DOWN = 10,
 };
 typedef struct ShowHostHudQueueItem {
     const wchar_t* title;
@@ -77,6 +79,7 @@ SHOW_HOST_API bool show_host_set_audience_hud_state(ShowHostHandle, const ShowHo
 /// Display an explicit audience HUD action without controlling playback.
 /// sequence must increase per Host; older/duplicate notifications are ignored.
 /// NONE clears the indicator. Audio adjustments temporarily replace PAUSE.
+/// PITCH_UP / PITCH_DOWN display direction only, including repeated limit taps.
 SHOW_HOST_API bool show_host_notify_playback_action(
     ShowHostHandle, uint32_t action, uint64_t sequence);
 SHOW_HOST_API bool show_host_set_phone_order_qr_image(ShowHostHandle, const ShowHostPhoneOrderQrImage*);

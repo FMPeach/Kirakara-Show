@@ -247,6 +247,8 @@ int main(int argc, char** argv) {
                 {HostHudAction::accompaniment, "action-accompaniment.png"},
                 {HostHudAction::volume_up, "action-volume-up.png"},
                 {HostHudAction::volume_down, "action-volume-down.png"},
+                {HostHudAction::pitch_up, "action-pitch-up.png"},
+                {HostHudAction::pitch_down, "action-pitch-down.png"},
             };
             std::vector<void*> audio_textures;
             for (const auto& [kind, file] : audio_tiles) {
@@ -263,6 +265,43 @@ int main(int argc, char** argv) {
                 "each audio action rasterizes once");
             expect(actions.render(gpu, 1920, 1080, {}, pause).texture == pause_card.texture,
                 "return to pause reuses original texture");
+            std::vector<std::uint8_t> previous_symbol;
+            for (const auto kind : {HostHudAction::pitch_up, HostHudAction::pitch_down}) {
+                const auto tile = actions.render(gpu, 1920, 1080, {}, {kind, 1});
+                const auto pixels = read_card(tile, gpu);
+                std::vector<std::uint8_t> symbol;
+                std::size_t ink{};
+                for (std::uint32_t y = 8; y < 74; ++y) for (std::uint32_t x = 8; x < 120; ++x) {
+                    const auto i = (y * tile.width + x) * 4;
+                    const bool cyan = pixels[i] < 80 && pixels[i + 1] > 100 && pixels[i + 2] > 100;
+                    symbol.push_back(cyan);
+                    ink += cyan;
+                }
+                expect(ink > 40, "pitch tile includes a visible musical symbol above the label");
+                if (!previous_symbol.empty()) expect(symbol != previous_symbol,
+                    "sharp and flat have different musical-symbol pixels");
+                previous_symbol = std::move(symbol);
+            }
+            const auto pitch_draws = actions.rasterizations();
+            for (int i = 0; i < 1000; ++i) {
+                const auto kind = i % 2 ? HostHudAction::pitch_up : HostHudAction::pitch_down;
+                expect(actions.render(gpu, 1920, 1080, {}, {kind, .5F}).visible,
+                    "repeated pitch requests reuse their static tiles");
+            }
+            expect(actions.rasterizations() == pitch_draws,
+                "rapid pitch changes create no extra glyph or bitmap work");
+            HostHudActionRenderer scaled_pitch;
+            for (const auto size : {std::pair{3840U, 2160U}, {1280U, 720U},
+                    {960U, 540U}, {1024U, 576U}, {640U, 360U}}) {
+                for (const auto kind : {HostHudAction::pitch_up, HostHudAction::pitch_down}) {
+                    const auto tile = scaled_pitch.render(gpu, size.first, size.second, {}, {kind, 1});
+                    expect(tile.visible && tile.width == tile.height
+                        && tile.x + tile.width <= size.first && tile.y + tile.height <= size.second,
+                        "pitch tiles use the shared output scaling and bounds");
+                    expect(scaled_pitch.render(gpu, size.first, size.second, {}, {kind, .5F}).texture
+                        == tile.texture, "scaled pitch tile remains cached while fading");
+                }
+            }
         }
         for (const auto& size : {std::pair{3840U, 2160U}, {1280U, 720U}, {960U, 540U}, {1024U, 576U}, {640U, 360U}}) {
             const auto& scaled = renderer.render(device.native_d3d_device(), size.first, size.second, &state, image, true);
@@ -615,6 +654,22 @@ int main(int argc, char** argv) {
             && host->hud.action.load()->action == HostHudAction::none
             && !host->hud.action.load()->pause_active,
             "disabling indicators clears the visible action and its paused fallback");
+        expect(show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PAUSE, 12)
+            && show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_UP, 13)
+            && show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_UP, 14)
+            && host->hud.action.load()->sequence == 14,
+            "repeated pitch requests are shown without requiring any audio value change");
+        expect(show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_DOWN, 15)
+            && show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_UP, 14),
+            "pitch action API accepts both directions and ignores stale messages");
+        const auto pitch = host->hud.action.load();
+        expect(pitch->action == HostHudAction::pitch_down && pitch->pause_active
+            && evaluate_host_hud_action(pitch.get(), pitch->started + 3).action == HostHudAction::pause,
+            "latest pitch request cuts back to pause after three seconds");
+        expect(!show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_DOWN + 1, 16),
+            "the extended action range still rejects unknown actions");
+        static_assert(static_cast<std::uint32_t>(HostHudAction::pitch_up) == SHOW_HOST_HUD_ACTION_PITCH_UP);
+        static_assert(static_cast<std::uint32_t>(HostHudAction::pitch_down) == SHOW_HOST_HUD_ACTION_PITCH_DOWN);
         expect(!host->hud.physical_output.initialized(), "controller-only mode creates no HUD visual");
         expect(!host->hud.animation_timer_active, "controller-only mode never starts an animation timer");
         show_host_set_lan_state_callback(handle, nullptr, nullptr);
