@@ -284,6 +284,61 @@ void role_tag_edge_cases_match_dom_parser() {
         "leading + 【@+B】 keeps role B");
 }
 
+void parser_maps_explicit_pages_and_logical_sources() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const auto parsed = parse_lrc(
+        "\n  【>LRC】  \n\n@Ruby=字,じ\nnot a timed lyric\n"
+        "[00:10:00]字[00:11:00]\n\n[00:12:00]B[00:13:00]\n"
+        "[00:14:00]C[00:15:00]\n【>R】\n[00:16:00]D[00:17:00]\n", config);
+    const auto& doc = parsed.document;
+    expect(parsed.warnings.empty() && doc.pages.size() == 2, "logical source mapping ignores empty/unparsed lines");
+    expect(doc.lines.size() == 4 && doc.pages[1].lines[0] == 3, "page marker and metadata consume logical indices");
+    expect(doc.lines[0].paging->placement.display_row == 1
+        && doc.lines[3].paging->placement.display_row == 3, "three/one-line pages are bottom aligned");
+    expect(doc.lines[2].paging->placement.alignment == LineAlignment::center
+        && doc.lines[3].paging->placement.alignment == LineAlignment::right, "explicit alignment preserved");
+    expect(doc.lines[0].chars[0].ruby_above.text == "じ", "dictionary parsing unchanged in paged input");
+    expect_near(doc.lines[3].chars[0].start_time, 16.0, "markers do not change lyric timing");
+    const auto four = parse_lrc("【>LRLR】\n[00:01:00]A[00:02:00]\n"
+        "[00:02:00]B[00:03:00]\n[00:03:00]C[00:04:00]\n[00:04:00]D[00:05:00]", config);
+    expect(four.document.lines[0].paging->placement.display_row == 0
+        && four.document.lines[3].paging->placement.display_row == 3, "four explicit physical rows");
+}
+
+void parser_falls_back_for_invalid_pages() {
+    const std::string_view inputs[]{
+        "【>LRLRC】\n[00:01:00]A[00:02:00]\n",
+        "【>X】\n[00:01:00]A[00:02:00]\n",
+        "【>】\n[00:01:00]A[00:02:00]\n",
+        "【>LR】\n[00:01:00]A[00:02:00]\n",
+        "[00:01:00]A[00:02:00]\n【>L】\n[00:03:00]B[00:04:00]\n"};
+    for (const auto input : inputs) {
+        const auto parsed = parse_lrc(input);
+        expect(!parsed.warnings.empty() && parsed.document.pages.empty(), "invalid pagination warns and uses legacy");
+        for (const auto& line : parsed.document.lines) expect(!line.paging, "fallback has no partial page state");
+    }
+}
+
+void parser_overflow_obeys_explicit_and_temporal_boundaries() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const auto explicit_next = parse_lrc("【>LR】\n[00:01:00]A[00:02:00]\n"
+        "[00:03:00]B[00:04:00]\n[00:05:00]C[00:06:00]\n"
+        "【>L】\n[00:07:00]D[00:08:00]\n", config);
+    const auto& tail = *explicit_next.document.lines[2].paging;
+    expect(tail.placement.display_row == 3 && tail.placement.alignment == LineAlignment::center,
+        "odd overflow before another marker is bottom centered");
+    const auto natural_end = parse_lrc("【>L】\n[00:01:00]A[00:02:00]\n"
+        "[00:03:00]B[00:04:00]\n[00:20:00]C[00:21:00]\n", config);
+    expect(natural_end.document.pages.size() == 3, "temporal paragraph resets overflow pair");
+    expect(natural_end.document.lines[1].paging->placement.display_row == 2
+        && natural_end.document.lines[2].paging->placement.display_row == 2,
+        "temporal/end odd overflow stays in first bottom-pair slot");
+    const auto legacy = parse_lrc("[00:01:00]A[00:02:00]\n[00:03:00]B[00:04:00]\n", config);
+    expect(legacy.document.pages.empty() && !legacy.document.lines[0].paging, "unmarked input retains legacy document");
+}
+
 } // namespace
 
 int main() {
@@ -299,5 +354,8 @@ int main() {
     reference_segment_and_midline_roles_match_dom_parser();
     ascii_brackets_never_define_roles();
     role_tag_edge_cases_match_dom_parser();
+    parser_maps_explicit_pages_and_logical_sources();
+    parser_falls_back_for_invalid_pages();
+    parser_overflow_obeys_explicit_and_temporal_boundaries();
     std::cout << "All Kirakara Show timeline tests passed.\n";
 }

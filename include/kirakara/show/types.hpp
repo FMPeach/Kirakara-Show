@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,22 @@ struct LyricChar {
     bool role_explicit{};
 };
 
+enum class LineAlignment : std::uint8_t { left, right, center };
+
+struct LinePlacement {
+    std::uint8_t display_row{}; // physical row 0..3, independent of FrameState index
+    LineAlignment alignment{LineAlignment::left};
+};
+
+struct PagedLine {
+    std::size_t page_index{};
+    LinePlacement placement;
+    Seconds display_end_time{};
+    Seconds group_end_time{};
+    bool fade_in_paragraph{};
+    bool fade_out_paragraph{};
+};
+
 struct LyricLine {
     std::vector<LyricChar> chars;
     Seconds start_time{};
@@ -60,6 +77,7 @@ struct LyricLine {
     Seconds walk_done_time{};
     bool first_in_paragraph{};
     bool last_in_paragraph{};
+    std::optional<PagedLine> paging;
 };
 
 struct IndicatorStyle {
@@ -95,8 +113,16 @@ struct EngineConfig {
     }
 };
 
+struct LyricPage {
+    std::vector<std::size_t> lines; // indices into PreparedDocument::lines
+    bool overflow{};
+    bool single_top{};
+};
+
 struct PreparedDocument {
     std::vector<LyricLine> lines;
+    // Empty for legacy documents. Explicit pages and their bottom-pair overflow.
+    std::vector<LyricPage> pages;
 };
 
 struct CharacterState {

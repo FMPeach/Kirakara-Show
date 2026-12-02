@@ -550,16 +550,47 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
         auto line = utf8.substr(start,
             end == std::string_view::npos ? utf8.size() - start : end - start);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        if (!trim(line).empty()) lines.push_back(line);
+        line = trim(line);
+        if (!line.empty()) lines.push_back(line);
         if (end == std::string_view::npos) break;
         start = end + 1;
     }
 
+    // Like Player, source indices address trimmed, nonempty logical lines.
+    // Metadata and page markers consume an index; only parsed lyrics are mapped.
+    struct SourcePage {
+        std::string_view alignment;
+        std::vector<std::size_t> lyrics;
+    };
+    constexpr auto no_page = std::numeric_limits<std::size_t>::max();
+    std::vector<SourcePage> source_pages;
+    std::vector<std::size_t> page_at_source(lines.size(), no_page);
+    std::string paging_error;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto source = lines[i];
+        constexpr std::string_view open = "【>";
+        constexpr std::string_view close = "】";
+        if (source.starts_with(open) && source.ends_with(close)) {
+            const auto alignment = source.substr(open.size(),
+                source.size() - open.size() - close.size());
+            if (alignment.find(close) == std::string_view::npos) {
+                if (alignment.empty() || alignment.size() > 4
+                        || alignment.find_first_not_of("LRC") != std::string_view::npos) {
+                    paging_error = "Page markers require 1 to 4 L/R/C letters.";
+                }
+                source_pages.push_back({alignment, {}});
+            }
+        }
+        if (!source_pages.empty()) page_at_source[i] = source_pages.size() - 1;
+    }
+
     const auto dictionary = parse_dictionary(lines);
     std::vector<LyricLine> parsed_lines;
+    std::vector<std::size_t> parsed_sources;
     std::vector<bool> automatic_tail;
     std::vector<std::string> inherited_roles;
-    for (auto source_line : lines) {
+    for (std::size_t source_index = 0; source_index < lines.size(); ++source_index) {
+        const auto source_line = lines[source_index];
         const auto clean = trim(source_line);
         std::string prefix{clean.substr(0, std::min<std::size_t>(clean.size(), 8))};
         std::ranges::transform(prefix, prefix.begin(),
@@ -579,6 +610,7 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
         line.start_time = line.chars.front().start_time;
         line.end_time = line.chars.back().end_time;
         parsed_lines.push_back(std::move(line));
+        parsed_sources.push_back(source_index);
         automatic_tail.push_back(!ends_with_time);
     }
 
@@ -594,6 +626,57 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
         output.warnings.emplace_back("No timed lyric lines were recognized.");
     }
     output.document = prepare_timeline(parsed_lines, config);
+    if (source_pages.empty()) return output;
+
+    for (std::size_t i = 0; i < parsed_sources.size(); ++i) {
+        const auto page = page_at_source[parsed_sources[i]];
+        if (page == no_page) {
+            paging_error = "Every paged lyric must follow a standalone page marker.";
+            break;
+        }
+        source_pages[page].lyrics.push_back(i);
+    }
+    for (const auto& page : source_pages) {
+        if (page.lyrics.empty() || page.lyrics.size() < page.alignment.size()) {
+            paging_error = "A page has fewer lyric lines than its marker requires.";
+            break;
+        }
+    }
+    if (!paging_error.empty()) {
+        output.warnings.push_back(paging_error + " Using legacy two-line display.");
+        return output;
+    }
+
+    auto& document = output.document;
+    auto add_page = [&](std::span<const std::size_t> lyrics,
+            std::string_view alignment, bool overflow, bool single_top) {
+        const auto page_index = document.pages.size();
+        const auto first_row = single_top ? 2U : 4U - lyrics.size();
+        for (std::size_t i = 0; i < lyrics.size(); ++i) {
+            auto& line = document.lines[lyrics[i]];
+            line.paging = PagedLine{.page_index = page_index,
+                .placement = {static_cast<std::uint8_t>(first_row + i),
+                    alignment[i] == 'L' ? LineAlignment::left
+                        : alignment[i] == 'R' ? LineAlignment::right : LineAlignment::center}};
+        }
+        document.pages.push_back({{lyrics.begin(), lyrics.end()}, overflow, single_top});
+    };
+    for (std::size_t page_index = 0; page_index < source_pages.size(); ++page_index) {
+        const auto& source = source_pages[page_index];
+        const auto lyrics = std::span<const std::size_t>{source.lyrics};
+        add_page(lyrics.first(source.alignment.size()), source.alignment, false, false);
+        for (auto i = source.alignment.size(); i < lyrics.size();) {
+            auto end = i + 1;
+            if (end < lyrics.size() && document.lines[lyrics[end]].paragraph
+                    == document.lines[lyrics[i]].paragraph) ++end;
+            const bool single = end == i + 1;
+            const bool centered = single && end == lyrics.size()
+                && page_index + 1 < source_pages.size();
+            add_page(lyrics.subspan(i, end - i), single ? centered ? "C" : "L" : "LR",
+                true, single && !centered);
+            i = end;
+        }
+    }
     return output;
 }
 
