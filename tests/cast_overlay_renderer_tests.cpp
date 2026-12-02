@@ -4,6 +4,7 @@
 #include "../apps/show_host/overlay/host_announcement_renderer.h"
 
 #include "kirakara/show/timeline.hpp"
+#include "kirakara/show/lrc_parser.hpp"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -476,6 +477,36 @@ int main() {
             expect(pixels[card_pixel]==0&&pixels[card_pixel+2]==255
                 &&pixels[action_pixel+1]==255&&pixels[action_pixel+2]==0,
                 "Cast A keeps card and action above the fading announcement");
+        }
+    }
+    {
+        const auto paged = parse_lrc("【>LRLR】\n"
+            "[00:10:00]{A|a>aa}[00:11:00]\n[00:10:00]{B|b>bb}[00:11:00]\n"
+            "[00:10:00]{C|c>cc}[00:11:00]\n[00:10:00]{D|d>dd}[00:11:00]\n"
+            "【>LR】\n[00:30:00]{E|e>ee}[00:31:00]\n[00:30:00]{F|f>ff}[00:31:00]\n"
+            "【>C】\n[00:50:00]{G|g>gg}[00:51:00]\n", engine).document;
+        auto page_style = style;
+        page_style.line1_y = 425;
+        page_style.line2_y = 570;
+        for (const auto time : {10.5, 30.5, 50.5, 70.0, 10.5}) {
+            expect(overlay.render(paged, empty_title, time, engine, page_style, 19,
+                lyric_renderer, &title_renderer), "paged lyric overlay render");
+            const auto& frame = overlay.frame();
+            expect(frame.coverage_regions.size() == 7 && frame.coverage_count <= 1,
+                "four rows retain one program band and existing region capacity");
+            const auto paged_pixels = read_bgra(device, context, static_cast<ID3D11Texture2D*>(frame.texture));
+            if (time == 70.0) expect(visible_pixels(paged_pixels) == 0, "no stale ink after last page");
+            else {
+                expect(visible_pixels(paged_pixels) > 10, "paged glyph pixels exist");
+                expect_visible_inside(paged_pixels, 320, 180, frame.coverage_rect);
+            }
+            CastOverlayRenderer fresh;
+            expect(fresh.configure(device, 320, 180) && fresh.render(paged, empty_title, time,
+                engine, page_style, 19, lyric_renderer, &title_renderer), "fresh paged reference");
+            expect(paged_pixels == read_bgra(device, context, static_cast<ID3D11Texture2D*>(fresh.frame().texture)),
+                "4->2->1->empty and rewind match clean redraw without stale coverage");
+            expect(overlay.render(paged, empty_title, time, engine, page_style, 19,
+                lyric_renderer, &title_renderer) && !overlay.frame().changed, "held paged snapshot reuses overlay");
         }
     }
     overlay.reset();

@@ -3,6 +3,7 @@
 #include "kirakara/show/win32/lyric_renderer.hpp"
 #include "kirakara/show/win32/offscreen_surface.hpp"
 #include "kirakara/show/config.hpp"
+#include "kirakara/show/timeline.hpp"
 
 #include <windows.h>
 #include <d2d1.h>
@@ -235,6 +236,32 @@ int main() {
             if (!green) ++gpu_non_background;
         }
         expect(gpu_non_background > 50, "GPU-rendered glyph pixels");
+        {
+            auto page_config = config;
+            page_config.fade_mode = FadeMode::disabled;
+            const auto pages = parse_lrc("【>CCCC】\n[00:01:00]M[00:04:00]\n"
+                "[00:01:00]M[00:04:00]\n[00:01:00]M[00:04:00]\n"
+                "[00:01:00]M[00:04:00]\n", page_config).document;
+            auto page_style = style;
+            page_style.line1_y = 425;
+            page_style.line2_y = 570;
+            page_style.font_size = 40;
+            expect(renderer.attach_native_target(native_target), "paged offscreen attachment");
+            surface.begin_draw(); surface.clear({0, 0, 0, 0});
+            expect(surface.end_draw(), "paged clear");
+            expect(renderer.render_overlay(pages, 2.0, page_config, page_style), "four-row shared renderer");
+            const auto page_pixels = surface.read_rgba8();
+            for (std::uint8_t row = 0; row < 4; ++row) {
+                const auto top = static_cast<unsigned>(135 + row * 145);
+                unsigned count = 0, left = 1280, right = 0;
+                for (unsigned y = top; y < top + 80; ++y) for (unsigned x = 0; x < 1280; ++x) {
+                    if (page_pixels[(y * 1280 + x) * 4 + 3] == 0) continue;
+                    ++count; left = (std::min)(left, x); right = (std::max)(right, x);
+                }
+                expect(count > 20, "each of four explicit physical rows is drawn");
+                expect(left > 600 && right < 680, "C uses full line width at canvas center");
+            }
+        }
         renderer.shutdown();
     }
     CoUninitialize();

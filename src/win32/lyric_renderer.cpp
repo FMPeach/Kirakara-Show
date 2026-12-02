@@ -1863,12 +1863,11 @@ struct PreviewRenderer {
     void draw_line(const LyricLine& line, const LineState& state, std::size_t slot,
         Seconds time, const DemoStyle& style, const EngineConfig& config) {
         const auto total_width = line_width(line, style);
-        float cursor = slot == 0 ? style.line1_x
-            : 1280.0F - style.line2_right - total_width;
+        float cursor = line_layout_x(state, slot, style.line1_x,
+            style.line2_right, total_width);
         constexpr float main_line_height = 1.2F;
         constexpr float ruby_line_height = 1.1F;
-        const float css_y = slot == 0 ? style.line1_y
-            : style.line2_y;
+        const float css_y = line_layout_y(state, slot, style.line1_y, style.line2_y);
         const auto main_metrics = css_line_metrics(style.font_size,
             style.font_bold, main_line_height);
         const auto y = layout_top_from_css_line_top(css_y, style.font_size,
@@ -2014,7 +2013,7 @@ struct PreviewRenderer {
         }
         target->SetTransform(D2D1::Matrix3x2F(scale, 0, 0, scale, offset_x, offset_y));
 
-        for (std::size_t slot = 0; slot < 2; ++slot) {
+        for (std::size_t slot = 0; slot < frame.has_line.size(); ++slot) {
             if (!frame.has_line[slot]) continue;
             const auto source = frame.slots[slot].source_line;
             if (source < document.lines.size()) {

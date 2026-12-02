@@ -78,6 +78,11 @@ std::uint64_t overlay_signature(
         if (!frame.has_line[slot]) continue;
         const auto& line = frame.slots[slot];
         hash_value(hash, line.source_line);
+        hash_value(hash, line.placement ? 1U : 0U);
+        if (line.placement) {
+            hash_value(hash, line.placement->display_row);
+            hash_value(hash, static_cast<std::uint64_t>(line.placement->alignment));
+        }
         hash_value(hash, std::bit_cast<std::uint64_t>(line.opacity));
         hash_value(hash, line.indicator_visible ? 1U : 0U);
         for (const auto opacity : line.indicator_opacity) {
@@ -179,7 +184,7 @@ void include_lyric_band(
         std::size_t slot,
         const kirakara::show::EngineConfig& engine,
         const kirakara::show::RenderStyle& style) noexcept {
-    const auto css_y = slot == 0 ? style.line1_y : style.line2_y;
+    const auto css_y = kirakara::show::line_layout_y(state, slot, style.line1_y, style.line2_y);
     const auto font_size = std::max(1.0F, std::abs(style.font_size));
     const auto ruby_size = std::max(0.0F, std::abs(style.ruby_size));
     const auto ruby2_size = std::max(0.0F, std::abs(style.ruby2_size));
