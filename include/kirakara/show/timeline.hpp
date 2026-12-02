@@ -13,6 +13,18 @@ namespace kirakara::show {
     std::span<const LyricLine> source,
     const EngineConfig& config = {});
 
+// Compiles valid document.pages once after legacy timing/paragraph preparation.
+// Group ownership stays local to this call; playback only reads page_frames.
+void prepare_pagination(PreparedDocument& document, const EngineConfig& config,
+    std::vector<std::string>& warnings);
+
+// Shared lyric-space anchors for drawing and Cast coverage. Paged placement is
+// explicit; the container index is only a slot for legacy frames.
+[[nodiscard]] float line_layout_y(const LineState& state, std::size_t legacy_slot,
+    float line1_y, float line2_y) noexcept;
+[[nodiscard]] float line_layout_x(const LineState& state, std::size_t legacy_slot,
+    float line1_x, float line2_right, float line_width) noexcept;
+
 [[nodiscard]] double temporal_progress(
     Seconds time,
     Seconds start_time,

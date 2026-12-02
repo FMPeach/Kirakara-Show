@@ -2,6 +2,7 @@
 #include "kirakara/show/lrc_parser.hpp"
 
 #include <cmath>
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <ranges>
@@ -339,6 +340,105 @@ void parser_overflow_obeys_explicit_and_temporal_boundaries() {
     expect(legacy.document.pages.empty() && !legacy.document.lines[0].paging, "unmarked input retains legacy document");
 }
 
+const LineState* visible_source(const FrameState& frame, std::size_t source) {
+    for (std::size_t i = 0; i < frame.slots.size(); ++i) {
+        if (frame.has_line[i] && frame.slots[i].source_line == source) return &frame.slots[i];
+    }
+    return nullptr;
+}
+
+void pagination_groups_switch_and_queries_are_stateless() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const auto parsed = parse_lrc("【>LRLR】\n[00:10:00]A[00:10:80]\n"
+        "[00:11:00]B[00:11:80]\n[00:12:00]C[00:12:80]\n[00:13:00]D[00:13:80]\n"
+        "【>LRC】\n[00:14:00]E[00:14:80]\n[00:15:00]F[00:15:80]\n[00:16:00]G[00:16:80]\n"
+        "【>LRLR】\n[00:17:00]H[00:17:80]\n[00:18:00]I[00:18:80]\n"
+        "[00:19:00]J[00:19:80]\n[00:20:00]K[00:20:80]\n"
+        "【>LRLR】\n[00:21:00]L[00:21:80]\n[00:22:00]M[00:22:80]\n"
+        "[00:23:00]N[00:23:80]\n[00:24:00]O[00:24:80]\n", config);
+    const auto& doc = parsed.document;
+    expect(parsed.warnings.empty(), "continuous pagination has no overlaps");
+    for (std::size_t i = 0; i < 3; ++i) {
+        expect_near(doc.lines[i].paging->display_end_time, doc.lines[4].entry_time, "4->3 top three retire together");
+    }
+    expect_near(doc.lines[4].entry_time, doc.lines[5].entry_time, "4->3 upper pair enters together");
+    expect_near(doc.lines[3].paging->display_end_time, doc.lines[6].entry_time, "4->3 bottom replaces independently");
+    expect_near(doc.lines[7].entry_time, doc.lines[9].entry_time, "3->4 enters three plus one");
+    expect_near(doc.lines[11].entry_time, doc.lines[12].entry_time, "4->4 upper pair enters together");
+    expect_near(doc.lines[13].entry_time, doc.lines[14].entry_time, "4->4 bottom pair enters together");
+    expect_near(doc.lines[7].paging->display_end_time, doc.lines[8].paging->display_end_time,
+        "shared group state releases both row references");
+    const auto handoff = doc.lines[4].entry_time;
+    const auto frame = evaluate_frame(doc, handoff, config);
+    expect(!visible_source(frame, 0) && !visible_source(frame, 1) && !visible_source(frame, 2)
+        && visible_source(frame, 4) && visible_source(frame, 5), "equal-time exits precede enters");
+    const auto later = evaluate_frame(doc, 23.0, config);
+    expect(visible_source(later, 13), "later snapshot selected");
+    const auto again = evaluate_frame(doc, handoff, config);
+    for (std::size_t i = 0; i < frame.slots.size(); ++i) {
+        expect(again.has_line[i] == frame.has_line[i], "rewind has same occupancy");
+        if (frame.has_line[i]) expect(again.slots[i].source_line == frame.slots[i].source_line, "rewind has same sources");
+    }
+    expect(!std::ranges::any_of(evaluate_frame(doc, 0.0, config).has_line, [](bool b) { return b; }), "replay queries before first entry are empty");
+}
+
+void pagination_opacity_uses_group_metadata() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    config.fade_mode = FadeMode::every_line;
+    const auto doc = parse_lrc("【>LRLR】\n[00:01:00]A[00:01:50]\n"
+        "[00:02:00]B[00:02:50]\n[00:03:00]C[00:03:50]\n[00:04:00]D[00:04:50]\n"
+        "【>LRC】\n[00:06:00]E[00:06:50]\n[00:07:00]F[00:07:50]\n[00:08:00]G[00:08:50]\n", config).document;
+    const auto half_in = evaluate_frame(doc, config.fade_duration / 2.0, config);
+    for (const auto& state : half_in.slots) expect_near(state.opacity, 0.5, "all four rows fade in");
+    expect_near(doc.lines[0].paging->group_end_time, 3.5, "group end uses last member, not individual tail");
+    expect_near(doc.lines[0].paging->display_end_time, 4.0, "early replacement shortens tail");
+    const auto half_out = evaluate_frame(doc, 3.75, config);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto* state = visible_source(half_out, i);
+        expect(state != nullptr, "early-sung rows remain visible until group exit");
+        expect_near(state->opacity, 0.5, "fade duration limited to actual group tail");
+    }
+    config.fade_mode = FadeMode::paragraph_edges;
+    const auto paragraph = parse_lrc("【>LRLR】\n[00:10:00]A[00:11:00]\n"
+        "[00:12:00]B[00:13:00]\n[00:14:00]C[00:15:00]\n[00:16:00]D[00:17:00]\n", config).document;
+    for (const auto& line : paragraph.lines) expect(line.paging->fade_in_paragraph, "paragraph fade applies to whole first page");
+    const auto faded = evaluate_frame(paragraph, paragraph.lines[0].entry_time + config.fade_duration / 2.0, config);
+    for (const auto& state : faded.slots) expect_near(state.opacity, 0.5, "paragraph mode fades more than two rows");
+}
+
+void pagination_exact_events_and_explicit_positions() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    config.normal_entry_buffer = 0;
+    config.exit_buffer = 0;
+    auto doc = prepare_timeline(std::vector{line(1, 2), line(2.00000001, 3)}, config);
+    doc.pages = {{{0}}, {{1}}};
+    for (std::size_t i = 0; i < 2; ++i) doc.lines[i].paging = PagedLine{.page_index = i, .placement = {3, LineAlignment::center}};
+    std::vector<std::string> warnings;
+    prepare_pagination(doc, config, warnings);
+    const auto gap = evaluate_frame(doc, 2.000000005, config);
+    expect(!std::ranges::any_of(gap.has_line, [](bool b) { return b; }), "nearby event times are not epsilon-merged");
+    expect(visible_source(evaluate_frame(doc, 2.00000001, config), 1), "exact entry boundary is inclusive");
+    for (std::uint8_t row = 0; row < 4; ++row) {
+        LineState state;
+        state.placement = LinePlacement{row, LineAlignment::left};
+        expect_near(line_layout_y(state, 0, 425, 570), 135 + 145 * row, "Y follows explicit physical row");
+        expect_near(line_layout_x(state, 1, 128, 128, 400), 128, "explicit L ignores container index");
+        state.placement->alignment = LineAlignment::right;
+        expect_near(line_layout_x(state, 0, 128, 128, 400), 752, "R is right margin");
+        state.placement->alignment = LineAlignment::center;
+        expect_near(line_layout_x(state, 1, 128, 128, 400), 440, "C centers layout width");
+    }
+    config.normal_entry_buffer = 2;
+    const auto pair = parse_lrc("【>LR】\n[00:10:00]A[00:11:00]\n[00:12:00]B[00:13:00]", config).document;
+    const auto frame = evaluate_frame(pair, 10.0, config);
+    expect(frame.has_line[0] && frame.slots[0].placement->display_row == 2
+        && frame.has_line[1] && frame.slots[1].placement->display_row == 3,
+        "packed two-line page is not legacy slot placement");
+}
+
 } // namespace
 
 int main() {
@@ -357,5 +457,8 @@ int main() {
     parser_maps_explicit_pages_and_logical_sources();
     parser_falls_back_for_invalid_pages();
     parser_overflow_obeys_explicit_and_temporal_boundaries();
+    pagination_groups_switch_and_queries_are_stateless();
+    pagination_opacity_uses_group_metadata();
+    pagination_exact_events_and_explicit_positions();
     std::cout << "All Kirakara Show timeline tests passed.\n";
 }

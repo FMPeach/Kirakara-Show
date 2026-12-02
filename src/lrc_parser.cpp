@@ -677,6 +677,7 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
             i = end;
         }
     }
+    prepare_pagination(document, config, output.warnings);
     return output;
 }
 

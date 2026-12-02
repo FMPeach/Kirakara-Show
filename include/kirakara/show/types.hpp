@@ -119,10 +119,19 @@ struct LyricPage {
     bool single_top{};
 };
 
+inline constexpr std::size_t no_lyric_line = std::numeric_limits<std::size_t>::max();
+
+struct PagedFrame {
+    Seconds time{};
+    std::array<std::size_t, 4> lines{
+        no_lyric_line, no_lyric_line, no_lyric_line, no_lyric_line};
+};
+
 struct PreparedDocument {
     std::vector<LyricLine> lines;
     // Empty for legacy documents. Explicit pages and their bottom-pair overflow.
     std::vector<LyricPage> pages;
+    std::vector<PagedFrame> page_frames;
 };
 
 struct CharacterState {
@@ -137,12 +146,13 @@ struct LineState {
     // Left-to-right order, matching the DOM renderer's reversed dot array.
     std::array<double, 4> indicator_opacity{};
     bool indicator_visible{};
+    std::optional<LinePlacement> placement;
 };
 
 struct FrameState {
     Seconds time{};
-    std::array<bool, 2> has_line{};
-    std::array<LineState, 2> slots{};
+    std::array<bool, 4> has_line{};
+    std::array<LineState, 4> slots{};
 };
 
 } // namespace kirakara::show
