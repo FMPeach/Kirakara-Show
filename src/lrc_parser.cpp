@@ -618,15 +618,10 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
     std::vector<SourcePage> source_pages;
     std::vector<std::size_t> page_at_source(lines.size(), no_page);
     std::vector<std::string> sanitized_lines;
-    std::string paging_error;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto source = lines[i];
         if (const auto marker = find_page_prefix(source)) {
             const auto alignment = marker->alignment;
-            if (alignment.empty() || alignment.size() > 4
-                    || alignment.find_first_not_of("LRC") != std::string_view::npos) {
-                paging_error = "Page markers require 1 to 4 L/R/C letters.";
-            }
             source_pages.push_back({alignment, {}});
             // At most one new string per logical source line. Reserve once so
             // all views (including SSO strings) survive subsequent appends.
@@ -676,29 +671,20 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
             parsed_lines[i].end_time += gap;
         }
     }
-    if (parsed_lines.empty() && !trim(utf8).empty()) {
+    if (parsed_lines.empty() && !trim(utf8).empty() && source_pages.empty()) {
         output.warnings.emplace_back("No timed lyric lines were recognized.");
     }
     output.document = prepare_timeline(parsed_lines, config);
     if (source_pages.empty()) return output;
 
+    std::vector<std::size_t> leading_lyrics;
     for (std::size_t i = 0; i < parsed_sources.size(); ++i) {
         const auto page = page_at_source[parsed_sources[i]];
-        if (page == no_page) {
-            paging_error = "Lyrics precede the first page marker.";
-            break;
-        }
-        source_pages[page].lyrics.push_back(i);
+        if (page == no_page) leading_lyrics.push_back(i);
+        else source_pages[page].lyrics.push_back(i);
     }
-    for (const auto& page : source_pages) {
-        if (page.lyrics.empty() || page.lyrics.size() < page.alignment.size()) {
-            paging_error = "A page has fewer lyric lines than its marker requires.";
-            break;
-        }
-    }
-    if (!paging_error.empty()) {
-        output.warnings.push_back(paging_error + " Using legacy two-line display.");
-        return output;
+    if (!leading_lyrics.empty()) {
+        source_pages.insert(source_pages.begin(), SourcePage{{}, std::move(leading_lyrics)});
     }
 
     auto& document = output.document;
@@ -718,20 +704,28 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
     for (std::size_t page_index = 0; page_index < source_pages.size(); ++page_index) {
         const auto& source = source_pages[page_index];
         const auto lyrics = std::span<const std::size_t>{source.lyrics};
-        add_page(lyrics.first(source.alignment.size()), source.alignment, false, false);
-        for (auto i = source.alignment.size(); i < lyrics.size();) {
+        const auto count = source.alignment.size();
+        const bool valid = count > 0 && count <= 4 && lyrics.size() >= count
+            && source.alignment.find_first_not_of("LRC") == std::string_view::npos;
+        const auto covered = valid ? count : std::size_t{0};
+        if (covered) add_page(lyrics.first(covered), source.alignment, false, false);
+        // Normalize only this source section. Invalid/short declarations and
+        // any surplus lyrics use the same bottom-pair continuation rules.
+        for (auto i = covered; i < lyrics.size();) {
             auto end = i + 1;
             if (end < lyrics.size() && document.lines[lyrics[end]].paragraph
                     == document.lines[lyrics[i]].paragraph) ++end;
             const bool single = end == i + 1;
+            const auto next_line = lyrics[end - 1] + 1;
             const bool centered = single && end == lyrics.size()
-                && page_index + 1 < source_pages.size();
+                && page_index + 1 < source_pages.size() && next_line < document.lines.size()
+                && document.lines[next_line].paragraph == document.lines[lyrics[i]].paragraph;
             add_page(lyrics.subspan(i, end - i), single ? centered ? "C" : "L" : "LR",
                 true, single && !centered);
             i = end;
         }
     }
-    prepare_pagination(document, config, output.warnings);
+    prepare_pagination(document, config);
     return output;
 }
 

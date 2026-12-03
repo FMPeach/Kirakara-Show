@@ -316,8 +316,10 @@ void parser_falls_back_for_invalid_pages() {
         "[00:01:00]A[00:02:00]\n【>L】\n[00:03:00]B[00:04:00]\n"};
     for (const auto input : inputs) {
         const auto parsed = parse_lrc(input);
-        expect(!parsed.warnings.empty() && parsed.document.pages.empty(), "invalid pagination warns and uses legacy");
-        for (const auto& line : parsed.document.lines) expect(!line.paging, "fallback has no partial page state");
+        expect(parsed.warnings.empty() && !parsed.document.pages.empty(), "invalid sections silently use bottom pairs");
+        for (const auto& line : parsed.document.lines) {
+            expect(line.paging && line.paging->placement.display_row >= 2, "fallback stays in bottom two rows");
+        }
     }
 }
 
@@ -379,9 +381,77 @@ void parser_recognizes_only_page_prefixes() {
         "only one page control is consumed per logical line");
     for (const auto marker : {"【>X】", "【>LRLRC】", "【>】"}) {
         const auto invalid = parse_lrc(std::string{"[00:10:00]"} + marker + "A[00:11:00]", config);
-        expect(!invalid.warnings.empty() && invalid.document.pages.empty()
-            && invalid.document.lines[0].chars.size() == 1, "invalid page prefix falls back without corrupting lyrics");
+        expect(invalid.warnings.empty() && invalid.document.pages.size() == 1
+            && invalid.document.lines[0].paging->placement.display_row == 2
+            && invalid.document.lines[0].chars.size() == 1, "invalid page prefix falls back silently without corrupting lyrics");
     }
+}
+
+void parser_local_fallback_preserves_good_pages_and_tail_placement() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const auto section = [](std::string_view marker, std::string_view text, int start) {
+        std::string raw;
+        if (!marker.empty()) raw = std::string{marker} + '\n';
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            const auto time = start + static_cast<int>(i) * 2;
+            raw += "[00:" + std::to_string(time) + ":00]" + text[i]
+                + "[00:" + std::to_string(time + 1) + ":00]\n";
+        }
+        return raw;
+    };
+    // Encodes physical row plus alignment, not a FrameState container slot.
+    const auto check = [&](const std::string& raw, std::initializer_list<std::string_view> positions) {
+        const auto parsed = parse_lrc(raw, config);
+        const auto& doc = parsed.document;
+        expect(parsed.warnings.empty() && doc.lines.size() == positions.size(), "local fallback is silent and loses no lines");
+        std::size_t i = 0;
+        for (const auto expected : positions) {
+            const auto& line = doc.lines[i++];
+            expect(line.chars.size() == 1 && line.paging.has_value(), "section lyrics retain one character and prepared placement");
+            const auto& p = line.paging->placement;
+            const char alignment = p.alignment == LineAlignment::left ? 'L' : p.alignment == LineAlignment::right ? 'R' : 'C';
+            expect(p.display_row == expected[0] - '0' && alignment == expected[1], "good pages and fallback tails keep their own placement");
+        }
+        std::vector<bool> seen(doc.lines.size());
+        for (const auto& page : doc.pages) for (const auto index : page.lines) {
+            expect(index < seen.size() && !seen[index], "each lyric is owned by exactly one normalized page");
+            seen[index] = true;
+        }
+        expect(std::ranges::all_of(seen, [](bool value) { return value; }), "all source lyrics participate in the shared schedule");
+        for (const auto& snapshot : doc.page_frames) {
+            bool rows[4]{};
+            for (const auto index : snapshot.lines) if (index != no_lyric_line) {
+                const auto row = doc.lines[index].paging->placement.display_row;
+                expect(!rows[row], "normalized snapshot contains no overlapping physical rows");
+                rows[row] = true;
+            }
+        }
+    };
+    for (const auto marker : {"【>X】", "【>】", "【>LRLRC】"}) {
+        check(section("【>LRC】", "ABC", 1) + section(marker, "DEFG", 7) + section("【>LRLR】", "HIJK", 15),
+            {"1L","2R","3C","2L","3R","2L","3R","0L","1R","2L","3R"});
+    }
+    check(section("【>LRC】", "ABC", 1) + section("【>LRLR】", "DE", 7) + section("【>LRC】", "FGH", 11),
+        {"1L","2R","3C","2L","3R","1L","2R","3C"});
+    check(section("【>LRLR】", "ABC", 1) + section("【>LR】", "DE", 7), {"2L","3R","3C","2L","3R"});
+    check(section("【>LRLR】", "ABC", 1), {"2L","3R","2L"});
+    check(section("【>LRLR】", "ABC", 1) + section("【>LR】", "DE", 20), {"2L","3R","2L","2L","3R"});
+    check(section("【>LR】", "ABCDE", 1) + section("【>LRLR】", "FGHI", 11),
+        {"2L","3R","2L","3R","3C","0L","1R","2L","3R"});
+    check(section("【>LR】", "ABCDE", 1), {"2L","3R","2L","3R","2L"});
+    check(section("", "ABC", 1) + section("【>LR】", "DE", 7), {"2L","3R","3C","2L","3R"});
+    check(section("【>LR】", "AB", 1) + "【>X】\n【>LRLR】\n【>L】\n" + section("【>LRC】", "CDE", 5),
+        {"2L","3R","1L","2R","3C"});
+    check(section("【>LR】", "AB", 1) + section("", "C", 5) + section("", "D", 20) + section("【>C】", "E", 30),
+        {"2L","3R","2L","2L","3C"});
+    check(section("【>LR】", "ABC", 1) + "【>X】\n", {"2L","3R","2L"});
+    const auto empty = parse_lrc("【>LRLR】\n【>X】\n【>】\n", config);
+    expect(empty.warnings.empty() && empty.document.lines.empty() && empty.document.pages.empty(), "empty sections are silent no-ops");
+    const auto overlap = parse_lrc("【>LR】\n[00:01:00]A[00:10:00]\n[00:02:00]B[00:10:00]\n"
+        "【>X】\n[00:03:00]C[00:04:00]\n【>C】\n[00:04:00]D[00:05:00]", config);
+    expect(overlap.warnings.empty() && overlap.document.lines.size() == 4, "overlapping groups remain best-effort without diagnostics");
+    expect_near(overlap.document.lines[2].chars[0].start_time, 3, "fallback and overlap never alter character timestamps");
 }
 
 void parser_overflow_obeys_explicit_and_temporal_boundaries() {
@@ -479,8 +549,7 @@ void pagination_exact_events_and_explicit_positions() {
     auto doc = prepare_timeline(std::vector{line(1, 2), line(2.00000001, 3)}, config);
     doc.pages = {{{0}}, {{1}}};
     for (std::size_t i = 0; i < 2; ++i) doc.lines[i].paging = PagedLine{.page_index = i, .placement = {3, LineAlignment::center}};
-    std::vector<std::string> warnings;
-    prepare_pagination(doc, config, warnings);
+    prepare_pagination(doc, config);
     const auto gap = evaluate_frame(doc, 2.000000005, config);
     expect(!std::ranges::any_of(gap.has_line, [](bool b) { return b; }), "nearby event times are not epsilon-merged");
     expect(visible_source(evaluate_frame(doc, 2.00000001, config), 1), "exact entry boundary is inclusive");
@@ -520,6 +589,7 @@ int main() {
     parser_maps_explicit_pages_and_logical_sources();
     parser_falls_back_for_invalid_pages();
     parser_recognizes_only_page_prefixes();
+    parser_local_fallback_preserves_good_pages_and_tail_placement();
     parser_overflow_obeys_explicit_and_temporal_boundaries();
     pagination_groups_switch_and_queries_are_stateless();
     pagination_opacity_uses_group_metadata();

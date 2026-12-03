@@ -111,8 +111,7 @@ PreparedDocument prepare_timeline(
     return result;
 }
 
-void prepare_pagination(PreparedDocument& document, const EngineConfig& config,
-        std::vector<std::string>& warnings) {
+void prepare_pagination(PreparedDocument& document, const EngineConfig& config) {
     document.page_frames.clear();
     if (document.pages.empty()) return;
 
@@ -216,11 +215,6 @@ void prepare_pagination(PreparedDocument& document, const EngineConfig& config,
             }
             auto entry = std::max({Seconds{0.0}, desired, release});
             if (previous_entry && release < *previous_entry) entry = *previous_entry;
-            // Player's tolerance only suppresses diagnostic noise, not events.
-            if (entry > first_start + 0.000001) {
-                warnings.push_back("Page " + std::to_string(page_index + 1)
-                    + " enters after singing starts: previous group is still active.");
-            }
             entries[part] = entry;
             previous_entry = entry;
             for (std::size_t b = 0; b < blocker_count; ++b) {

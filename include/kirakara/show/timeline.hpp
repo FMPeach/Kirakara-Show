@@ -15,8 +15,7 @@ namespace kirakara::show {
 
 // Compiles valid document.pages once after legacy timing/paragraph preparation.
 // Group ownership stays local to this call; playback only reads page_frames.
-void prepare_pagination(PreparedDocument& document, const EngineConfig& config,
-    std::vector<std::string>& warnings);
+void prepare_pagination(PreparedDocument& document, const EngineConfig& config);
 
 // Shared lyric-space anchors for drawing and Cast coverage. Paged placement is
 // explicit; the container index is only a slot for legacy frames.
