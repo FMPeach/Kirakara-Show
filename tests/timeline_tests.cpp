@@ -321,6 +321,69 @@ void parser_falls_back_for_invalid_pages() {
     }
 }
 
+void parser_recognizes_only_page_prefixes() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const std::string_view heads[]{
+        "【>LR】\n[00:10:00]A[00:11:00]",
+        "【>LR】[00:10:00]A[00:11:00]",
+        "【>LR】 [00:10:00]A[00:11:00]",
+        "[00:10:00]【>LR】A[00:11:00]",
+        "【@A+B】[00:10:00]【>LR】A[00:11:00]",
+        "[00:10:00]【@A+】【>LR】A[00:11:00]",
+        "[00:09:00][00:10:00]【>LR】A[00:11:00]",
+        "[00:10:00]【>LR】【@A+B】A[00:11:00]"};
+    for (const auto head : heads) {
+        const auto parsed = parse_lrc(std::string{head}
+            + "\n@Ruby=Z,z\n\n[00:12:00]B[00:13:00]\n【>C】[00:14:00]C[00:15:00]", config);
+        const auto& doc = parsed.document;
+        expect(parsed.warnings.empty() && doc.pages.size() == 2 && doc.lines.size() == 3,
+            "standalone/timestamp/role page prefixes share source ownership");
+        expect(doc.lines[0].chars.size() == 1 && doc.lines[0].chars[0].text == "A",
+            "control marker creates no lyric glyphs");
+        expect_near(doc.lines[0].chars[0].start_time, 10, "prefix preserves first character start");
+        expect_near(doc.lines[0].chars[0].end_time, 11, "prefix preserves first character end");
+        expect(doc.pages[0].lines.size() == 2 && doc.pages[1].lines[0] == 2,
+            "same-line lyric is first on the page, metadata does not consume a lyric");
+        if (head.find("【@A+B】") != std::string_view::npos) {
+            expect(doc.lines[0].chars[0].roles == std::vector<std::string>{"A", "B"}
+                && doc.lines[1].chars[0].roles == doc.lines[0].chars[0].roles,
+                "role order and inheritance survive marker removal");
+        }
+    }
+    struct Literal { std::string_view raw; std::string_view text; };
+    const Literal literals[]{
+        {"[00:10:00]歌【>LR】詞[00:11:00]", "歌【>LR】詞"},
+        {"[00:10:00]歌[00:10:50]【>LR】詞[00:11:00]", "歌【>LR】詞"},
+        {"[00:10:00]歌[00:11:00]【>LR】", "歌【>LR】"},
+        {"[00:10:00]\\【>LR】A[00:11:00]", "【>LR】A"},
+        {"\\【>LR】[00:10:00]A[00:11:00]", "【>LR】A"},
+        {"\\\\【>LR】[00:10:00]A[00:11:00]", "\\【>LR】A"},
+        {"[00:10:00]【@】【>LR】A[00:11:00]", "【@】【>LR】A"},
+        {"[00:10:00]【@+】【>LR】A[00:11:00]", "【@+】【>LR】A"},
+        {"[00:10:00]{【>LR】|x}[00:11:00]", "【>LR】"},
+        {"[00:10:00]{A|【>LR】}[00:11:00]", "A"},
+        {"[00:10:【>LR】00]A[00:11:00]", "[00:10:【>LR】00]A"},
+        {"[00:10:00] 【>LR】A[00:11:00]", " 【>LR】A"},
+        {"\\【@A】[00:10:00]【>LR】A[00:11:00]", "【@A】【>LR】A"}};
+    for (const auto& test : literals) {
+        const auto parsed = parse_lrc(test.raw, config);
+        expect(parsed.document.pages.empty() && parsed.document.lines.size() == 1,
+            "body/escape/ruby/malformed prefixes never enable paging");
+        std::string text;
+        for (const auto& character : parsed.document.lines[0].chars) text += character.text;
+        expect(text == test.text, "literal syntax and unescaping are preserved");
+    }
+    const auto once = parse_lrc("[00:10:00]【>L】【>R】A[00:11:00]", config);
+    expect(once.document.pages.size() == 1 && once.document.lines[0].chars[0].text == "【",
+        "only one page control is consumed per logical line");
+    for (const auto marker : {"【>X】", "【>LRLRC】", "【>】"}) {
+        const auto invalid = parse_lrc(std::string{"[00:10:00]"} + marker + "A[00:11:00]", config);
+        expect(!invalid.warnings.empty() && invalid.document.pages.empty()
+            && invalid.document.lines[0].chars.size() == 1, "invalid page prefix falls back without corrupting lyrics");
+    }
+}
+
 void parser_overflow_obeys_explicit_and_temporal_boundaries() {
     EngineConfig config;
     config.indicator.enabled = false;
@@ -456,6 +519,7 @@ int main() {
     role_tag_edge_cases_match_dom_parser();
     parser_maps_explicit_pages_and_logical_sources();
     parser_falls_back_for_invalid_pages();
+    parser_recognizes_only_page_prefixes();
     parser_overflow_obeys_explicit_and_temporal_boundaries();
     pagination_groups_switch_and_queries_are_stateless();
     pagination_opacity_uses_group_metadata();

@@ -228,6 +228,58 @@ std::vector<std::string> parse_roles(std::string_view text) {
     return roles;
 }
 
+// The prefix scanner uses the same timestamp spelling as Player. Keep this
+// separate from the compatibility parser, which also accepts older forms.
+std::size_t prefix_time_length(std::string_view text) {
+    if (text.empty() || text.front() != '[') return 0;
+    std::size_t cursor = 1;
+    const auto digits = [&] {
+        const auto begin = cursor;
+        while (cursor < text.size() && text[cursor] >= '0' && text[cursor] <= '9') ++cursor;
+        return cursor != begin;
+    };
+    if (!digits() || cursor >= text.size() || text[cursor++] != ':' || !digits()) return 0;
+    if (cursor < text.size() && (text[cursor] == ':' || text[cursor] == '.')) {
+        ++cursor;
+        if (!digits()) return 0;
+    }
+    return cursor < text.size() && text[cursor] == ']' ? cursor + 1 : 0;
+}
+
+struct PagePrefix {
+    std::size_t begin{};
+    std::size_t end{};
+    std::string_view alignment;
+};
+
+std::optional<PagePrefix> find_page_prefix(std::string_view line) {
+    constexpr std::string_view open = "【>";
+    for (std::size_t cursor = 0; cursor < line.size();) {
+        if (starts_with_at(line, cursor, open)) {
+            const auto close = line.find(kRoleClose, cursor + open.size());
+            if (close == std::string_view::npos) return std::nullopt;
+            return PagePrefix{cursor, close + kRoleClose.size(),
+                line.substr(cursor + open.size(), close - cursor - open.size())};
+        }
+        if (const auto length = prefix_time_length(line.substr(cursor))) {
+            cursor += length;
+            continue;
+        }
+        if (starts_with_at(line, cursor, kRoleOpen)) {
+            const auto close = line.find(kRoleClose, cursor + kRoleOpen.size());
+            if (close != std::string_view::npos && !parse_roles(line.substr(
+                    cursor + kRoleOpen.size(), close - cursor - kRoleOpen.size())).empty()) {
+                cursor = close + kRoleClose.size();
+                continue;
+            }
+        }
+        // Includes escaped brackets/backslashes and ruby groups: these are
+        // visible lyric syntax, so never search inside or beyond them.
+        break;
+    }
+    return std::nullopt;
+}
+
 std::vector<Token> lex_line(
     std::string_view line,
     std::vector<std::string>& inherited_roles) {
@@ -565,21 +617,23 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
     constexpr auto no_page = std::numeric_limits<std::size_t>::max();
     std::vector<SourcePage> source_pages;
     std::vector<std::size_t> page_at_source(lines.size(), no_page);
+    std::vector<std::string> sanitized_lines;
     std::string paging_error;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto source = lines[i];
-        constexpr std::string_view open = "【>";
-        constexpr std::string_view close = "】";
-        if (source.starts_with(open) && source.ends_with(close)) {
-            const auto alignment = source.substr(open.size(),
-                source.size() - open.size() - close.size());
-            if (alignment.find(close) == std::string_view::npos) {
-                if (alignment.empty() || alignment.size() > 4
-                        || alignment.find_first_not_of("LRC") != std::string_view::npos) {
-                    paging_error = "Page markers require 1 to 4 L/R/C letters.";
-                }
-                source_pages.push_back({alignment, {}});
+        if (const auto marker = find_page_prefix(source)) {
+            const auto alignment = marker->alignment;
+            if (alignment.empty() || alignment.size() > 4
+                    || alignment.find_first_not_of("LRC") != std::string_view::npos) {
+                paging_error = "Page markers require 1 to 4 L/R/C letters.";
             }
+            source_pages.push_back({alignment, {}});
+            // At most one new string per logical source line. Reserve once so
+            // all views (including SSO strings) survive subsequent appends.
+            if (sanitized_lines.capacity() == 0) sanitized_lines.reserve(lines.size());
+            sanitized_lines.emplace_back(source.substr(0, marker->begin));
+            sanitized_lines.back().append(source.substr(marker->end));
+            lines[i] = trim(sanitized_lines.back());
         }
         if (!source_pages.empty()) page_at_source[i] = source_pages.size() - 1;
     }
@@ -631,7 +685,7 @@ LrcParseResult parse_lrc(std::string_view utf8, const EngineConfig& config) {
     for (std::size_t i = 0; i < parsed_sources.size(); ++i) {
         const auto page = page_at_source[parsed_sources[i]];
         if (page == no_page) {
-            paging_error = "Every paged lyric must follow a standalone page marker.";
+            paging_error = "Lyrics precede the first page marker.";
             break;
         }
         source_pages[page].lyrics.push_back(i);
