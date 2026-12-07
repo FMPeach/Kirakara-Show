@@ -3,6 +3,8 @@
 #include "kirakara/show/config.hpp"
 #include "kirakara/show/stage_frame.hpp"
 #include "kirakara/show/stage_overlay.hpp"
+#include "kirakara/show/win32/recorded_drawing.hpp"
+#include "kirakara/show/win32/stage_compositor.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -67,6 +69,17 @@ struct UnifiedStageRenderRequest {
     // A presentation sample for lyrics only. Titles and frame metadata
     // retain the caller's program time.
     std::optional<Seconds> lyric_project_time{};
+    // Optional producer-thread drawing snapshot for regional audience output.
+    // The ordinary immutable frame remains free of audience UI.
+    bool record_program{};
+};
+
+struct UnifiedStageProgramDrawing {
+    const D3D11TextureSurface* resource_domain{};
+    StageBackground background;
+    const RecordedDrawing* foreground{};
+    StageFrameTiming timing;
+    [[nodiscard]] bool valid() const noexcept { return resource_domain && foreground; }
 };
 
 enum class UnifiedStageRenderResult {
@@ -99,6 +112,9 @@ public:
     [[nodiscard]] StageFrameMailbox subscribe();
     [[nodiscard]] UnifiedStageRenderResult render(
         const UnifiedStageRenderRequest& request);
+    // Borrowed on the producer thread, until its next render/configure/retire.
+    [[nodiscard]] UnifiedStageProgramDrawing program_drawing() const noexcept;
+    void clear_program_drawing() noexcept;
 
     [[nodiscard]] std::uint64_t rendered_frames() const noexcept;
     [[nodiscard]] std::uint64_t dropped_frames() const noexcept;

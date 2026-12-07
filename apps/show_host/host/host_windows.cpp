@@ -220,8 +220,8 @@ LRESULT CALLBACK stage_proc(
         // A configured idle still gets one event-driven publication even
         // before load() starts the normal render loop. Visible sinks retain
         // that frame; no recurring timer or media clock is started here.
-        if (host && !host->render_loop_active
-                && host->native_stage.idle_background_source
+        if (host && (!host->render_loop_active || host->native_stage.force_stage_redraw)
+                && (host->native_stage.idle_background_source || host->native_stage.force_stage_redraw)
                 && !has_ts_stage_output(*host)) {
             render_unified_native_stage(*host);
         }

@@ -37,6 +37,11 @@ public:
     [[nodiscard]] bool resize_shared_in_resource_domain(
         const D3D11TextureSurface& resource_domain,
         std::uint32_t width, std::uint32_t height);
+    // Same-domain local target without cross-process sharing handles.
+    [[nodiscard]] bool resize_in_resource_domain(
+        const D3D11TextureSurface& resource_domain,
+        std::uint32_t width, std::uint32_t height);
+    [[nodiscard]] const void* resource_domain_identity() const noexcept;
     [[nodiscard]] void* native_render_target() noexcept;
     [[nodiscard]] void* native_d3d_device() noexcept;
     [[nodiscard]] void* native_dxgi_surface() noexcept;

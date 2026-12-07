@@ -54,7 +54,7 @@ bool ProgramRegion::compose(const D3D11TextureSurface& domain,
         const StageBackground& background, const RecordedDrawing& foreground,
         const PixelRect& rect, DrawUnderlay underlay, void* user) {
     if (!rect.width || !rect.height || !foreground.valid()
-        || !surface_.resize_shared_in_resource_domain(domain,rect.width,rect.height)) return false;
+        || !surface_.resize_in_resource_domain(domain,rect.width,rect.height)) return false;
     auto* context=static_cast<ID2D1DeviceContext*>(surface_.native_render_target());
     context->SetTransform(D2D1::Matrix3x2F::Translation(-float(rect.x),-float(rect.y)));
     if (!background_.draw(context,background,rect)) return false;

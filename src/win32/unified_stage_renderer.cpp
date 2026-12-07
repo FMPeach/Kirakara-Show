@@ -121,6 +121,9 @@ struct UnifiedStageRenderer::Impl {
     UnifiedStageVideoFrameIdentity cached_video_identity;
     Color cached_video_idle_color{};
     bool video_base_valid{};
+    RecordedDrawing program_drawing;
+    StageFrameTiming program_drawing_timing;
+    bool program_drawing_valid{};
 
     void invalidate_video_base() noexcept {
         cached_video_identity = {};
@@ -129,6 +132,8 @@ struct UnifiedStageRenderer::Impl {
     }
 
     void release_target_renderers() noexcept {
+        program_drawing.reset();
+        program_drawing_valid = false;
         if (target_renderers) target_renderers->shutdown();
         target_renderers.reset();
         title_cache_generation = 0;
@@ -211,6 +216,8 @@ struct UnifiedStageRenderer::Impl {
         auto* resource = dynamic_cast<D3D11StageFrameResource*>(
             write.resource());
         if (!resource) return UnifiedStageRenderResult::render_failed;
+        program_drawing_valid = false;
+        if (!request.record_program) program_drawing.reset();
 
         const auto source_width = request.video_texture
             ? request.video_width : 0;
@@ -218,10 +225,11 @@ struct UnifiedStageRenderer::Impl {
             ? request.video_height : 0;
         if (!request.video_texture) invalidate_video_base();
 
-        const bool cacheable_video = request.video_texture
-            && request.video_identity.valid;
+        const bool cacheable_video = request.record_program || (request.video_texture
+            && request.video_identity.valid);
         if (cacheable_video) {
             const bool refresh_video_base = !video_base_valid
+                || !request.video_identity.valid
                 || !same_video_identity(cached_video_identity,
                     request.video_identity)
                 || !same_color(cached_video_idle_color, request.idle_color);
@@ -240,7 +248,7 @@ struct UnifiedStageRenderer::Impl {
                     OptionalTiming timing(request.diagnostics
                         ? &request.diagnostics->video_composite_qpc
                         : nullptr);
-                    if (!compositor.composite_video_texture(
+                    if (request.video_texture && !compositor.composite_video_texture(
                             request.video_texture,
                             request.video_width,
                             request.video_height)) {
@@ -312,6 +320,17 @@ struct UnifiedStageRenderer::Impl {
                 && !renderers) {
             return UnifiedStageRenderResult::render_failed;
         }
+        struct CancelRecording {
+            RecordedDrawing& drawing;
+            ~CancelRecording() { drawing.cancel(); }
+        } cancel_recording{program_drawing};
+        if (request.record_program) {
+            if (!program_drawing.begin(target)) return UnifiedStageRenderResult::render_failed;
+            if (renderers && (!renderers->lyrics.attach_target({RenderTargetKind::direct2d_render_target,
+                    target,profile.width,profile.height})
+                || !renderers->title.attach_native_target(target,profile.width,profile.height)))
+                return UnifiedStageRenderResult::render_failed;
+        }
         if (request.config && request.draw_song_title) {
             OptionalTiming timing(request.diagnostics
                 ? &request.diagnostics->title_render_qpc : nullptr);
@@ -341,6 +360,8 @@ struct UnifiedStageRenderer::Impl {
                 return UnifiedStageRenderResult::render_failed;
             }
         }
+        if (request.record_program && (!program_drawing.finish() || !program_drawing.draw(target)))
+            return UnifiedStageRenderResult::render_failed;
         {
             OptionalTiming timing(request.diagnostics
                 ? &request.diagnostics->d2d_flush_qpc : nullptr);
@@ -365,6 +386,8 @@ struct UnifiedStageRenderer::Impl {
             if (!frame) return UnifiedStageRenderResult::invalid_request;
             (void)hub.publish(frame);
         }
+        program_drawing_timing = request.timing;
+        program_drawing_valid = request.record_program;
         ++rendered;
         return UnifiedStageRenderResult::published;
     }
@@ -388,6 +411,19 @@ UnifiedStageRenderer::~UnifiedStageRenderer() = default;
 UnifiedStageRenderer::UnifiedStageRenderer(UnifiedStageRenderer&&) noexcept = default;
 UnifiedStageRenderer& UnifiedStageRenderer::operator=(
     UnifiedStageRenderer&&) noexcept = default;
+
+UnifiedStageProgramDrawing UnifiedStageRenderer::program_drawing() const noexcept {
+    if (!impl_ || !impl_->program_drawing_valid) return {};
+    const auto& p=*impl_;
+    return {&p.compositor.overlay_surface(),
+        {const_cast<void*>(p.video_base_surface.native_texture()),{0,0,p.profile.width,p.profile.height},{}},
+        &p.program_drawing,p.program_drawing_timing};
+}
+
+void UnifiedStageRenderer::clear_program_drawing() noexcept {
+    if (!impl_) return;
+    impl_->program_drawing.reset(); impl_->program_drawing_valid=false;
+}
 
 bool UnifiedStageRenderer::configure(const StageOutputProfile& profile,
         std::size_t frame_pool_capacity,

@@ -5,6 +5,19 @@
 #include <cmath>
 
 namespace {
+void request_program_drawing(ShowHost& host,bool wanted) {
+    if(host.hud.program_drawing_requested==wanted) return;
+    host.hud.program_drawing_requested=wanted;
+    if(wanted) {
+        // One event-driven refresh also covers a paused/idle activation. It
+        // reuses the existing render loop and leaves all playback clocks alone.
+        host.native_stage.force_stage_redraw=true;
+        PostMessageW(host.window,kHostIdleStageRefreshMessage,0,0);
+    } else {
+        host.native_stage.unified_stage_renderer.clear_program_drawing();
+        host.hud.program_layers.reset();
+    }
+}
 void cancel_animation_timer(ShowHost& host) {
     if (host.hud.animation_timer_active) {
         KillTimer(host.window, kHostHudAnimationTimer);
@@ -45,6 +58,7 @@ void refresh_host_lan_state(ShowHost& host) {
 }
 void render_physical_hud(ShowHost& host) {
     if (has_ts_stage_output(host)) {
+        request_program_drawing(host,false);
         host.hud.announcement_renderer.hide();
         cancel_animation_timer(host);
         static_cast<void>(host.hud.physical_output.present({}));
@@ -62,6 +76,7 @@ void render_physical_hud(ShowHost& host) {
         host.native_stage.stage_program_ready || (active && host.playback.current_media.video.empty() && advancing),
         host.output_transition.native_transition_holding});
     if (!has_physical_stage_output(host)) {
+        request_program_drawing(host,false);
         host.hud.announcement_renderer.hide();
         cancel_animation_timer(host);
         static_cast<void>(host.hud.physical_output.present({}));
@@ -90,6 +105,19 @@ void render_physical_hud(ShowHost& host) {
         deadline = deadline > 0 ? std::min(deadline, next_tick) : next_tick;
     }
     schedule_animation_timer(host, now, deadline);
+    const bool low_visible=layers.card.visible || layers.announcement.visible;
+    request_program_drawing(host,low_visible);
+    if(low_visible) {
+        const auto program=host.native_stage.unified_stage_renderer.program_drawing();
+        const auto presented=host.native_stage.unified_stage_presenter.last_timing();
+        if(!program.valid() || program.timing.generation!=presented.generation
+                || program.timing.frame_id!=presented.frame_id
+                || !host.hud.program_layers.apply(program,layers)) {
+            // Wait for the matching clean frame, rather than pairing the next
+            // program's text with the last accepted picture during recovery.
+            layers.card.visible=false; layers.announcement.visible=false;
+        }
+    }
     if (!layers.card.visible && !layers.action.visible && !layers.announcement.visible) {
         static_cast<void>(host.hud.physical_output.present({}));
     } else if (host.hud.physical_output.initialize(host.stage_surface_window, device)) {
@@ -105,6 +133,7 @@ void service_host_hud_timer(ShowHost& host) {
 void release_physical_hud(ShowHost& host) {
     cancel_animation_timer(host);
     host.hud.physical_output.shutdown();
+    request_program_drawing(host,false);
     host.hud.physical_renderer.reset();
     host.hud.action_renderer.reset();
     host.hud.announcement_renderer.reset();

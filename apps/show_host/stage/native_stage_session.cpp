@@ -1147,6 +1147,7 @@ bool publish_unified_native_stage_frame(
             .diagnostics = host.native_stage.pipeline_diagnostics.enabled()
                 ? &render_timings : nullptr,
             .lyric_project_time = lyric_time,
+            .record_program = has_physical_stage_output(host) && host.hud.program_drawing_requested,
         });
     record_stage_render_timings(
         host.native_stage.pipeline_diagnostics, render_timings);

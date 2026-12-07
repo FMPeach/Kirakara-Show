@@ -401,6 +401,15 @@ void* D3D11TextureSurface::native_render_target() noexcept {
     return impl_ ? impl_->d2d_context : nullptr;
 }
 
+bool D3D11TextureSurface::resize_in_resource_domain(
+        const D3D11TextureSurface& resource_domain,std::uint32_t width,std::uint32_t height) {
+    return impl_ && resource_domain.impl_
+        && impl_->resize(width,height,nullptr,false,resource_domain.impl_.get());
+}
+const void* D3D11TextureSurface::resource_domain_identity() const noexcept {
+    return impl_ ? impl_->d2d_device : nullptr;
+}
+
 void* D3D11TextureSurface::native_d3d_device() noexcept {
     return impl_ ? impl_->d3d_device : nullptr;
 }

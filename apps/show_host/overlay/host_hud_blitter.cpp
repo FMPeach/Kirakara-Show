@@ -18,7 +18,7 @@ HostHudBlitter::HostHudBlitter() : impl_(std::make_unique<Impl>()) {}
 HostHudBlitter::~HostHudBlitter() = default;
 void HostHudBlitter::reset() { impl_ = std::make_unique<Impl>(); }
 bool HostHudBlitter::draw(void* target, const HostHudFrame& card,
-        const kirakara::show::win32::PixelRect* clip) {
+        const kirakara::show::win32::PixelRect* clip, bool respect_transform) {
     if (!card.visible) return true;
     auto* context = static_cast<ID2D1DeviceContext*>(target);
     auto* texture = static_cast<ID3D11Texture2D*>(card.texture);
@@ -32,7 +32,7 @@ bool HostHudBlitter::draw(void* target, const HostHudFrame& card,
     }
     D2D1_MATRIX_3X2_F transform{}; context->GetTransform(&transform);
     const auto blend = context->GetPrimitiveBlend();
-    context->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (!respect_transform) context->SetTransform(D2D1::Matrix3x2F::Identity());
     context->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     context->BeginDraw();
     if (clip) context->PushAxisAlignedClip(D2D1::RectF(float(clip->x),float(clip->y),

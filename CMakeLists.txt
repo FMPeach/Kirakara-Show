@@ -229,6 +229,9 @@ if(WIN32)
     if(KIRAKARA_BUILD_TESTS)
         add_executable(kirakara_show_recorded_drawing_tests tests/recorded_drawing_tests.cpp)
         target_link_libraries(kirakara_show_recorded_drawing_tests PRIVATE Kirakara::ShowWin32 d2d1 ole32)
+        if(MINGW)
+            target_link_options(kirakara_show_recorded_drawing_tests PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
         add_test(NAME kirakara_show_recorded_drawing_tests COMMAND kirakara_show_recorded_drawing_tests)
     endif()
     target_compile_features(kirakara_show_win32 PUBLIC cxx_std_20)
@@ -246,6 +249,7 @@ if(WIN32)
         PUBLIC Kirakara::ShowWin32 PRIVATE d3d11 windowscodecs ole32 uuid)
 
     add_library(kirakara_show_host_hud STATIC
+        apps/show_host/overlay/host_hud_program_layers.cpp
         apps/show_host/overlay/host_announcement_renderer.cpp
         apps/show_host/overlay/physical_hud_output.cpp
         apps/show_host/overlay/host_hud_action_renderer.cpp
@@ -325,6 +329,14 @@ if(WIN32)
         endif()
         add_test(NAME kirakara_show_physical_hud_output_tests
             COMMAND kirakara_show_physical_hud_output_tests)
+
+        add_executable(kirakara_show_hud_program_layers_tests tests/host_hud_program_layers_tests.cpp)
+        target_compile_definitions(kirakara_show_hud_program_layers_tests PRIVATE NOMINMAX)
+        target_link_libraries(kirakara_show_hud_program_layers_tests PRIVATE kirakara_show_host_hud d3d11 ole32)
+        if(MINGW)
+            target_link_options(kirakara_show_hud_program_layers_tests PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
+        add_test(NAME kirakara_show_hud_program_layers_tests COMMAND kirakara_show_hud_program_layers_tests)
 
         add_executable(kirakara_show_announcement_renderer_tests tests/announcement_renderer_tests.cpp)
         target_compile_features(kirakara_show_announcement_renderer_tests PRIVATE cxx_std_20)

@@ -9,7 +9,8 @@ public:
     HostHudBlitter();
     ~HostHudBlitter();
     bool draw(void* context, const HostHudFrame& card,
-        const kirakara::show::win32::PixelRect* clip = nullptr);
+        const kirakara::show::win32::PixelRect* clip = nullptr,
+        bool respect_transform = false);
     void reset();
 private:
     struct Impl;
