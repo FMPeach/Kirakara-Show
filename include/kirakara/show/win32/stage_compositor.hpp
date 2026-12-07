@@ -31,6 +31,14 @@ struct StageCompositorFrame {
     void* d3d_device{};
 };
 
+// Borrowed on the producer thread; the current decoded-frame owner keeps the
+// source alive while this background is retained. No extra video texture copy.
+struct StageBackground {
+    void* texture{};
+    PixelRect destination;
+    Color clear_color{};
+};
+
 // Fixed-canvas Stage output boundary.  This class does not own playback time
 // and must be driven by ShowHost PlaybackSession; it only prepares the
 // compositor targets for a single program frame.
@@ -64,6 +72,7 @@ public:
     [[nodiscard]] bool prepare_frame_on(D3D11TextureSurface& target,
         std::uint32_t source_width, std::uint32_t source_height);
     [[nodiscard]] StageCompositorFrame current_frame() noexcept;
+    [[nodiscard]] StageBackground background() const noexcept;
 
     [[nodiscard]] static PixelRect letterbox_rect(
         std::uint32_t source_width,
@@ -102,6 +111,7 @@ private:
     D3D11TextureSurface* active_surface_{&overlay_};
     std::unique_ptr<SourceBitmapCache> source_bitmap_cache_;
     bool defer_d2d_interop_flush_{};
+    StageBackground background_;
 };
 
 } // namespace kirakara::show::win32

@@ -200,6 +200,7 @@ struct SongTitleRenderer::Impl {
     detail::FontResolver font_resolver;
     ID2D1Factory* d2d{};
     ID2D1RenderTarget* target{};
+    D2D1_SIZE_F canvas_size{};
     ID2D1StrokeStyle* round_stroke{};
     std::unordered_map<std::wstring, CachedGlyph> glyph_cache;
     std::unordered_map<std::wstring, LineMetrics> line_metrics_cache;
@@ -590,7 +591,8 @@ struct SongTitleRenderer::Impl {
     bool render(const SongTitleConfig& config, Seconds project_time,
             Seconds lyric_fade_duration) {
         if (!target) return false;
-        const auto target_size = target->GetSize();
+        const auto target_size = canvas_size.width > 0 && canvas_size.height > 0
+            ? canvas_size : target->GetSize();
         D2D1_MATRIX_3X2_F previous{};
         target->GetTransform(&previous);
         target->BeginDraw();
@@ -621,9 +623,11 @@ void SongTitleRenderer::invalidate_block_cache() noexcept {
     if (impl_) impl_->clear_block_bitmap_cache();
 }
 
-bool SongTitleRenderer::attach_native_target(void* d2d_render_target) {
-    return impl_ && impl_->attach(
-        static_cast<ID2D1RenderTarget*>(d2d_render_target));
+bool SongTitleRenderer::attach_native_target(void* d2d_render_target,
+        std::uint32_t canvas_width, std::uint32_t canvas_height) {
+    if (!impl_ || !impl_->attach(static_cast<ID2D1RenderTarget*>(d2d_render_target))) return false;
+    impl_->canvas_size = D2D1::SizeF(static_cast<float>(canvas_width), static_cast<float>(canvas_height));
+    return true;
 }
 
 bool SongTitleRenderer::render(const SongTitleConfig& config,

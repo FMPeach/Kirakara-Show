@@ -2,6 +2,8 @@
 #include "host_hud_state.h"
 #include "host_hud_controller.h"
 #include <cstdint>
+#include <array>
+#include <cstddef>
 #include <memory>
 
 struct HostHudFrame {
@@ -41,6 +43,9 @@ struct HostHudLayers {
     HostHudFrame action;
     HostHudFrame announcement;
 };
+
+// Fixed audience stack: announcement/card, program text, then action.
+inline constexpr std::array<std::size_t,2> kHostHudBelowProgram{2,0};
 
 // Owner-thread cache of the small card only, shared by the two Host adapters.
 class HostHudRenderer {

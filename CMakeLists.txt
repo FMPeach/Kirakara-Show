@@ -212,6 +212,8 @@ if(WIN32)
             COMMAND kirakara_show_mf_source_byte_stream_tests)
     endif()
     add_library(kirakara_show_win32
+        src/win32/program_region.cpp
+        src/win32/recorded_drawing.cpp
         src/win32/font_resolver.cpp
         src/win32/d3d11_texture_surface.cpp
         src/win32/offscreen_surface.cpp
@@ -224,6 +226,11 @@ if(WIN32)
         src/win32/lyric_renderer.cpp
     )
     add_library(Kirakara::ShowWin32 ALIAS kirakara_show_win32)
+    if(KIRAKARA_BUILD_TESTS)
+        add_executable(kirakara_show_recorded_drawing_tests tests/recorded_drawing_tests.cpp)
+        target_link_libraries(kirakara_show_recorded_drawing_tests PRIVATE Kirakara::ShowWin32 d2d1 ole32)
+        add_test(NAME kirakara_show_recorded_drawing_tests COMMAND kirakara_show_recorded_drawing_tests)
+    endif()
     target_compile_features(kirakara_show_win32 PUBLIC cxx_std_20)
     target_include_directories(kirakara_show_win32
         PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

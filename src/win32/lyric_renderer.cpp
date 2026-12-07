@@ -498,6 +498,7 @@ struct PreviewRenderer {
     IWICImagingFactory* wic{};
     ID2D1StrokeStyle* round_stroke_style{};
     ID2D1RenderTarget* target{};
+    D2D1_SIZE_F canvas_size{};
     ID2D1HwndRenderTarget* hwnd_target{};
     ID2D1Layer* role_mask_layer{};
     ID2D1Layer* fade_opacity_layer{};
@@ -1998,7 +1999,8 @@ struct PreviewRenderer {
         bool draw_background_layer) {
         if (!target) return false;
         clear_gradient_cache(); // fresh per frame
-        const auto size = target->GetSize();
+        const auto size = canvas_size.width > 0 && canvas_size.height > 0
+            ? canvas_size : target->GetSize();
         const auto pixel_width = std::max(1.0F, size.width);
         const auto pixel_height = std::max(1.0F, size.height);
         const auto scale = std::min(pixel_width / 1280.0F, pixel_height / 720.0F);
@@ -2115,8 +2117,11 @@ bool LyricRenderer::attach_target(const NativeRenderTarget& target) {
             || !target.handle) {
         return false;
     }
-    return impl_->get().attach_external_target(
+    const bool attached = impl_->get().attach_external_target(
         static_cast<ID2D1RenderTarget*>(target.handle));
+    if (attached) impl_->get().canvas_size = D2D1::SizeF(
+        static_cast<float>(target.width), static_cast<float>(target.height));
+    return attached;
 }
 
 bool LyricRenderer::attach_native_target(void* render_target) {
