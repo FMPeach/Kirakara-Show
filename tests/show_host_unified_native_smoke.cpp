@@ -1,7 +1,9 @@
 #include "../apps/show_host/show_host_api.h"
+#include "hud_test_image.h"
 
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <psapi.h>
 
 #include <algorithm>
@@ -26,6 +28,16 @@ void expect(bool condition, const char* message) {
         std::exit(EXIT_FAILURE);
     }
 }
+
+struct TestDisplayHold {
+    EXECUTION_STATE previous{};
+    explicit TestDisplayHold(bool enabled) {
+        if(!enabled) return;
+        previous=SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED);
+        expect(previous!=0,"hold display power state during isolated soak");
+    }
+    ~TestDisplayHold() { if(previous) SetThreadExecutionState(previous); }
+};
 
 void milestone(const char* message) {
     std::cout << "[unified-native-smoke] " << message << std::endl;
@@ -195,6 +207,16 @@ ID3D11Device* create_stage_device() {
             nullptr,
             nullptr);
     }
+    if(SUCCEEDED(result)) {
+        IDXGIDevice* dxgi{};IDXGIAdapter* adapter{};
+        if(SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))
+            &&SUCCEEDED(dxgi->GetAdapter(&adapter))) {
+            DXGI_ADAPTER_DESC description{};
+            if(SUCCEEDED(adapter->GetDesc(&description)))
+                std::cout<<"Native adapter vendor="<<description.VendorId<<" device="<<description.DeviceId<<'\n';
+        }
+        if(adapter) adapter->Release();if(dxgi) dxgi->Release();
+    }
     return SUCCEEDED(result) ? device : nullptr;
 }
 
@@ -363,7 +385,9 @@ void run_stage_soak(ShowHostHandle host,
                 minimum_presented_fps, presented_fps);
             latest_presented_fps = presented_fps;
         }
-        std::cout << "  soak "
+        SYSTEMTIME utc{};GetSystemTime(&utc);
+        const auto resources=process_snapshot();
+        std::cout << "  UTC="<<utc.wHour<<":"<<utc.wMinute<<":"<<utc.wSecond<<" soak "
                   << std::chrono::duration_cast<std::chrono::seconds>(
                          now - started_at).count()
                   << "s: produced=" << produced_fps << " fps";
@@ -372,6 +396,10 @@ void run_stage_soak(ShowHostHandle host,
         }
         std::cout << ", dropped="
                   << current.dropped_frames - sample_stats.dropped_frames
+                  << ", position=" << position
+                  << ", buffering=" << show_host_is_buffering(host)
+                  << ", private_MiB=" << double(resources.private_bytes)/(1024*1024)
+                  << ", handles=" << resources.handles
                   << std::endl;
         sample_started_at = now;
         sample_stats = current;
@@ -540,8 +568,11 @@ int wmain(int argc, wchar_t** argv) {
         "video2 krl2 vocal2 inst2 [--soak-seconds=N] "
         "[--allow-transient-stage-fps] [--texture-only] "
         "[--force-primary-stage] [--exercise-adaptive-preview] "
-        "[--stage-diagnostics] [--announcement]");
+        "[--stage-diagnostics] [--announcement] [--hud] [--offscreen-stage]");
     const auto soak_duration = parse_soak_duration(argc, argv);
+    // Test-thread request only: keep unattended power changes out of the
+    // measurement, including the post-soak lifecycle checks.
+    TestDisplayHold display_hold(soak_duration.count()>0);
     const auto allow_transient_stage_fps = has_argument(
         argc, argv, L"--allow-transient-stage-fps");
     const auto texture_only = has_argument(argc, argv, L"--texture-only");
@@ -552,6 +583,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto stage_diagnostics = has_argument(
         argc, argv, L"--stage-diagnostics");
     const auto test_announcement = has_argument(argc,argv,L"--announcement");
+    const auto test_hud = has_argument(argc,argv,L"--hud");
+    const auto offscreen_stage = has_argument(argc,argv,L"--offscreen-stage");
     if (stage_diagnostics) {
         SetEnvironmentVariableW(
             L"KIRAKARA_NATIVE_STAGE_DIAGNOSTICS", L"1");
@@ -561,14 +594,29 @@ int wmain(int argc, wchar_t** argv) {
     EnumDisplayMonitors(nullptr, nullptr, collect_monitors,
         reinterpret_cast<LPARAM>(&monitors));
     const bool exercise_physical_stage =
-        !texture_only && (monitors.has_secondary || force_primary_stage);
+        !texture_only && (monitors.has_secondary || force_primary_stage || offscreen_stage);
     expect(!exercise_adaptive_preview || exercise_physical_stage,
         "adaptive Preview exercise requires physical Stage output");
-    const auto physical_stage_rect = force_primary_stage
-        ? monitors.primary : monitors.secondary;
+    const auto physical_stage_rect = offscreen_stage ? RECT{-20000,-20000,-18080,-18920}
+        : force_primary_stage ? monitors.primary : monitors.secondary;
     auto host = show_host_create();
     expect(host != nullptr, "ShowHost should be created");
     milestone("host created");
+    if(test_hud) {
+        const auto initialized=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        const auto image=make_hud_test_image();
+        expect(image!=nullptr,"native HUD image");
+        ShowHostPhoneOrderQrImage qr{sizeof(qr),1,image->revision,image->pixel_size,image->modules,
+            image->png.data(),static_cast<std::uint32_t>(image->png.size()),0};
+        const ShowHostHudQueueItem songs[]{{L"第一首待播",L"歌手"},{L"第二首待播",L"歌手"},
+            {L"第三首待播",L"歌手"},{L"第四首待播",L"歌手"}};
+        ShowHostAudienceHudState hud{sizeof(hud),1,SHOW_HOST_HUD_QR_ENABLED|SHOW_HOST_HUD_QUEUE_ENABLED
+            |(test_announcement?SHOW_HOST_HUD_ANNOUNCEMENT_ENABLED:0U),4,1,L"测试网络",songs,L"多行歌词测试",L"歌手"};
+        expect(show_host_set_phone_order_qr_image(host,&qr)&&show_host_set_audience_hud_state(host,&hud),
+            "native QR/list HUD configured");
+        expect(show_host_notify_playback_action(host,SHOW_HOST_HUD_ACTION_PAUSE,1),"native top action");
+        if(SUCCEEDED(initialized)) CoUninitialize();
+    }
     ShowHostStageOverlayState overlay{};
     overlay.struct_size = sizeof(overlay);
     overlay.revision = 12;
@@ -579,7 +627,7 @@ int wmain(int argc, wchar_t** argv) {
         ShowHostAudienceHudState hud{};
         hud.struct_size=sizeof(hud);hud.abi_version=SHOW_HOST_AUDIENCE_HUD_ABI_VERSION;
         hud.flags=SHOW_HOST_HUD_ANNOUNCEMENT_ENABLED;
-        expect(show_host_set_audience_hud_state(host,&hud),"enable independent announcement");
+        if(!test_hud) expect(show_host_set_audience_hud_state(host,&hud),"enable independent announcement");
         overlay.flags=SHOW_STAGE_OVERLAY_ANNOUNCEMENT_VISIBLE;
         overlay.announcement_text=L"顶部滚动报幕　·　主控预览保持纯净　·　单行纯文本";
     }
@@ -787,6 +835,13 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     milestone("retired publication generation replaced");
+
+    wchar_t soak_start[32]{};
+    if(GetEnvironmentVariableW(L"KIRAKARA_STAGE_SOAK_START",soak_start,32)>0) {
+        const auto position=std::wcstod(soak_start,nullptr);
+        expect(position>=0 && position+10<show_host_get_duration(host),"valid explicit soak anchor");
+        show_host_seek(host,position);show_host_play(host);pump_for(1s);
+    }
 
     run_stage_soak(host, texture_source, texture_cadence,
         soak_duration, exercise_physical_stage, allow_transient_stage_fps);

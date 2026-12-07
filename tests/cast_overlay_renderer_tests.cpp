@@ -520,8 +520,12 @@ int main() {
             pair.first->begin_draw(); pair.first->clear(pair.second);
             expect(pair.first->end_draw(),"layer test fill"); pair.first->flush_d2d();
         }
+        auto layered_style=style;
+        layered_style.show_role_labels=true;
+        layered_style.character_profiles["A"].image_mode=false;
+        layered_style.character_profiles["A"].display_name="ROLE";
         const auto paged=parse_lrc("【>LRLR】\n[00:10:00]{A|a>aa}[00:11:00]\n"
-            "[00:10:00]{B|b>bb}[00:11:00]\n[00:10:00]{C|c>cc}[00:11:00]\n"
+            "【@A】[00:10:00]{B|b>bb}[00:11:00]\n[00:10:00]{C|c>cc}[00:11:00]\n"
             "[00:10:00]{D|d>dd}[00:11:00]\n【>LR】\n"
             "[00:30:00]{E|e>ee}[00:31:00]\n[00:30:00]{F|f>ff}[00:31:00]",engine).document;
         HostHudBlitter low,card,high;
@@ -548,21 +552,21 @@ int main() {
                 expect(bgra.end_draw() && program.begin(bgra.native_render_target()),"B/C new base and recording");
                 expect(lyric_renderer.attach_target({RenderTargetKind::direct2d_render_target,
                     bgra.native_render_target(),320,180})
-                    && lyric_renderer.render_overlay(paged,time,engine,style)
+                    && lyric_renderer.render_overlay(paged,time,engine,layered_style)
                     && program.finish(),"retain program at accepted time");
                 retained.set_program({.clear_color={.15F,.25F,.35F,1}},&program);
             }
             bool changed{};
             expect(retained.apply(bgra.native_render_target(),layers,fresh,changed)&&changed,
                 "B/C layered live or held update");
-            expect(overlay.render(paged,empty_title,time,engine,style,20,
+            expect(overlay.render(paged,empty_title,time,engine,layered_style,20,
                 lyric_renderer,&title_renderer,&layers),"layered multiline transition");
             reference.begin_draw(); reference.clear({0,0,0,0});
             expect(reference.end_draw(),"reference clear");
             expect(low.draw(reference.native_render_target(),layers.announcement)
                 && card.draw(reference.native_render_target(),layers.card),"low HUD before text");
             expect(lyric_renderer.attach_native_target(reference.native_render_target())
-                && lyric_renderer.render_overlay(paged,time,engine,style),"reference program");
+                && lyric_renderer.render_overlay(paged,time,engine,layered_style),"reference program");
             expect(high.draw(reference.native_render_target(),layers.action),"action above program");
             reference.flush_d2d();
             const auto actual=read_bgra(device,context,static_cast<ID3D11Texture2D*>(overlay.frame().texture));
@@ -572,7 +576,7 @@ int main() {
             expect(reference.end_draw() && low.draw(reference.native_render_target(),layers.announcement)
                 && card.draw(reference.native_render_target(),layers.card),"B/C reference low stack");
             expect(lyric_renderer.attach_native_target(reference.native_render_target())
-                && lyric_renderer.render_overlay(paged,time,engine,style)
+                && lyric_renderer.render_overlay(paged,time,engine,layered_style)
                 && high.draw(reference.native_render_target(),layers.action),"B/C reference high stack");
             reference.flush_d2d(); bgra.flush_d2d();
             expect(read_bgra(device,context,static_cast<ID3D11Texture2D*>(bgra.native_texture()))
@@ -581,7 +585,7 @@ int main() {
             expect(retained.apply(bgra.native_render_target(),layers,false,changed)&&!changed,
                 "unchanged B/C snapshot performs no region drawing");
             const auto version=overlay.frame().content_version;
-            expect(overlay.render(paged,empty_title,time,engine,style,20,
+            expect(overlay.render(paged,empty_title,time,engine,layered_style,20,
                 lyric_renderer,&title_renderer,&layers)&&overlay.frame().content_version==version,
                 "unchanged layered frame performs no GPU redraw");
         }

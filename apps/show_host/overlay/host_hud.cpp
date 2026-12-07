@@ -110,7 +110,7 @@ void render_physical_hud(ShowHost& host) {
     if(low_visible) {
         const auto program=host.native_stage.unified_stage_renderer.program_drawing();
         const auto presented=host.native_stage.unified_stage_presenter.last_timing();
-        if(!program.valid() || program.timing.generation!=presented.generation
+        if(!program.valid() || presented.duration_100ns<=0 || program.timing.generation!=presented.generation
                 || program.timing.frame_id!=presented.frame_id
                 || !host.hud.program_layers.apply(program,layers)) {
             // Wait for the matching clean frame, rather than pairing the next

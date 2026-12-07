@@ -61,7 +61,9 @@ struct HostHudRetainedBgraLayer::Impl {
     kirakara::show::win32::ProgramBackgroundPainter background_painter;
     kirakara::show::win32::StageBackground background;
     const kirakara::show::win32::RecordedDrawing* foreground{};
+    std::uint64_t foreground_revision{};
     std::uint64_t program_updates{};
+    bool program_pending{};
     bool valid{};
 };
 HostHudRetainedBgraLayer::HostHudRetainedBgraLayer() : impl_(std::make_unique<Impl>()) {}
@@ -71,8 +73,18 @@ std::uint64_t HostHudRetainedBgraLayer::program_updates() const noexcept { retur
 void HostHudRetainedBgraLayer::set_program(
         const kirakara::show::win32::StageBackground& background,
         const kirakara::show::win32::RecordedDrawing* foreground) {
+    const auto revision=foreground?foreground->revision():0;
+    const auto& before=impl_->background;
+    const auto& a=before.destination;const auto& b=background.destination;
+    const auto& ac=before.clear_color;const auto& bc=background.clear_color;
+    if(impl_->program_updates && before.texture==background.texture
+        &&a.x==b.x &&a.y==b.y &&a.width==b.width &&a.height==b.height
+        &&ac.r==bc.r &&ac.g==bc.g &&ac.b==bc.b &&ac.a==bc.a
+        &&impl_->foreground==foreground &&impl_->foreground_revision==revision) return;
     impl_->background=background;
     impl_->foreground=foreground;
+    impl_->foreground_revision=revision;
+    impl_->program_pending=true;
     ++impl_->program_updates;
 }
 bool HostHudRetainedBgraLayer::apply(void* target, const HostHudLayers& layers,
@@ -87,11 +99,12 @@ bool HostHudRetainedBgraLayer::apply(void* target, const HostHudLayers& layers,
         for (auto& blitter:p.blitters) blitter.reset();
     }
     const auto old=p.previous;
+    const bool program_changed=p.program_pending;
     const std::array next{layers.card, layers.action, layers.announcement};
     std::array dirty{
-        clean_changed || !old[0].same_pixels(next[0]),
-        clean_changed || !old[1].same_pixels(next[1]),
-        clean_changed || !old[2].same_pixels(next[2]),
+        clean_changed || program_changed || !old[0].same_pixels(next[0]),
+        clean_changed || program_changed || !old[1].same_pixels(next[1]),
+        clean_changed || program_changed || !old[2].same_pixels(next[2]),
     };
     if (p.valid && std::none_of(dirty.begin(),dirty.end(),[](bool v){return v;})) return true;
     const auto paint=[&](const PixelRect* clip) {
@@ -102,7 +115,7 @@ bool HostHudRetainedBgraLayer::apply(void* target, const HostHudLayers& layers,
     };
     // Invalidate before issuing commands so the next call can repair a partial
     // draw. A failed composition never blesses half of a new layout as cached.
-    const bool repair=!p.valid;
+    const bool repair=!p.valid || program_changed;
     p.valid=false;
     if (clean_changed) {
         if (!paint(nullptr)) return false;
@@ -128,6 +141,6 @@ bool HostHudRetainedBgraLayer::apply(void* target, const HostHudLayers& layers,
             if (!p.background_painter.draw(context,p.background,region) || !paint(&region)) return false;
         }
     }
-    p.previous=next; p.valid=true; changed=true;
+    p.previous=next; p.valid=true; p.program_pending=false; changed=true;
     return true;
 }

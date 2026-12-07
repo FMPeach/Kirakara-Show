@@ -352,7 +352,8 @@ struct UnifiedStageRenderer::Impl {
         if (request.lyrics && request.config && request.draw_lyrics) {
             OptionalTiming timing(request.diagnostics
                 ? &request.diagnostics->lyric_render_qpc : nullptr);
-            renderers->lyrics.set_font_families(request.config->font_families);
+            if (renderers->lyrics.font_families() != request.config->font_families)
+                renderers->lyrics.set_font_families(request.config->font_families);
             if (!renderers->lyrics.render_overlay(*request.lyrics,
                         request.lyric_project_time.value_or(request.project_time),
                         request.config->engine,

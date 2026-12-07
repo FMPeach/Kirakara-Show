@@ -267,6 +267,7 @@ struct SongTitleRenderer::Impl {
     }
 
     void discard_target() {
+        canvas_size = {};
         clear_geometry_cache();
         clear_block_bitmap_cache();
         release(round_stroke);

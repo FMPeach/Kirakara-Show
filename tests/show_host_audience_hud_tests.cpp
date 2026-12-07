@@ -127,8 +127,11 @@ int main(int argc, char** argv) {
             expect(layer.apply(target.native_render_target(), {card, {}}, true, changed) && changed,
                 "Cast C draws cached card over clean base");
             expect(target.read_rgba8() != original, "card pixels visible in C");
-            for (int i = 0; i < 100; ++i) expect(layer.apply(target.native_render_target(), {card, {}}, false, changed)
-                && !changed, "retained C frame skips all drawing");
+            for (int i = 0; i < 100; ++i) {
+                layer.set_program({.clear_color={.15F,.25F,.35F,1}},nullptr);
+                expect(layer.apply(target.native_render_target(), {card, {}}, false, changed)
+                    && !changed, "same empty program and static C card skip all drawing");
+            }
             expect(layer.program_updates() == 1, "one retained background identity, no underlay copies");
             const auto full_opacity = target.read_rgba8();
             card.opacity = .5F;

@@ -1,9 +1,11 @@
 #include "kirakara/show/project_parser.hpp"
+#include "kirakara/show/timeline.hpp"
 #include "kirakara/show/win32/d3d11_texture_surface.hpp"
 #include "kirakara/show/win32/lyric_renderer.hpp"
 #include "kirakara/show/win32/song_title_renderer.hpp"
 #include "kirakara/show/win32/recorded_drawing.hpp"
 #include "kirakara/show/win32/program_region.hpp"
+#include "overlay_test_fixture.h"
 
 #include <windows.h>
 #include <d2d1_1.h>
@@ -33,7 +35,8 @@ std::wstring env(const wchar_t* key) {
 }
 void run(const ProjectParseResult& project, bool benchmark) {
     D3D11TextureSurface surface, plane, tile;
-    expect(surface.resize(1920,1080), "surface");
+    const auto device=layer_test_device();
+    expect(device?surface.resize_on_device(device.Get(),1920,1080):surface.resize(1920,1080), "surface");
     expect(plane.resize_shared_in_resource_domain(surface,1920,1080), "plane prototype");
     expect(tile.resize_shared_in_resource_domain(surface,500,360), "regional prototype");
     LyricRenderer lyric; SongTitleRenderer title;
@@ -84,6 +87,22 @@ void run(const ProjectParseResult& project, bool benchmark) {
             for (int c=0;c<4;++c) expect(std::abs(int(direct[src+c])-int(patch[dst+c]))<=1,
                 "regional output equals the corresponding clean full-frame pixels");
         }
+    }
+    {
+        const auto time=project.document.lines.front().start_time+.1;
+        auto faded=evaluate_frame(project.document,time,project.config.engine);
+        for(std::size_t i=0;i<faded.has_line.size();++i) if(faded.has_line[i]) faded.slots[i].opacity=.37;
+        const auto paint_faded=[&] {
+            expect(lyric.attach_target({RenderTargetKind::direct2d_render_target,
+                surface.native_render_target(),1920,1080})&&lyric.render_overlay_frame(project.document,
+                    faded,time,project.config.engine,project.config.style),"fractional program opacity");
+        };
+        clear(surface);paint_faded();surface.flush_d2d();const auto direct=surface.read_rgba8();
+        clear(surface);expect(recording.begin(surface.native_render_target()),"faded recording");
+        paint_faded();expect(recording.finish()&&recording.draw(surface.native_render_target()),"faded replay");
+        surface.flush_d2d();const auto replay=surface.read_rgba8();
+        for(std::size_t i=0;i<direct.size();++i) expect(std::abs(int(direct[i])-int(replay[i]))<=1,
+            "opacity layer keeps premultiplied text edges unchanged");
     }
     expect(!recording.begin(nullptr), "invalid begin");
     expect(recording.begin(surface.native_render_target()), "cancellable begin");

@@ -332,11 +332,19 @@ if(WIN32)
 
         add_executable(kirakara_show_hud_program_layers_tests tests/host_hud_program_layers_tests.cpp)
         target_compile_definitions(kirakara_show_hud_program_layers_tests PRIVATE NOMINMAX)
-        target_link_libraries(kirakara_show_hud_program_layers_tests PRIVATE kirakara_show_host_hud d3d11 ole32)
+        target_link_libraries(kirakara_show_hud_program_layers_tests PRIVATE kirakara_show_host_hud d3d11 dxgi ole32 windowscodecs uuid)
         if(MINGW)
             target_link_options(kirakara_show_hud_program_layers_tests PRIVATE -static -static-libgcc -static-libstdc++)
         endif()
         add_test(NAME kirakara_show_hud_program_layers_tests COMMAND kirakara_show_hud_program_layers_tests)
+
+        # Opt-in GPU timestamp/60Hz performance diagnostic, excluded from CTest.
+        add_executable(kirakara_show_overlay_layer_benchmark EXCLUDE_FROM_ALL tests/overlay_layer_benchmark.cpp)
+        target_compile_definitions(kirakara_show_overlay_layer_benchmark PRIVATE NOMINMAX)
+        target_link_libraries(kirakara_show_overlay_layer_benchmark PRIVATE kirakara_show_host_hud d3d11 dxgi ole32 windowscodecs uuid psapi)
+        if(MINGW)
+            target_link_options(kirakara_show_overlay_layer_benchmark PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
 
         add_executable(kirakara_show_announcement_renderer_tests tests/announcement_renderer_tests.cpp)
         target_compile_features(kirakara_show_announcement_renderer_tests PRIVATE cxx_std_20)
@@ -772,7 +780,7 @@ if(WIN32)
         target_compile_definitions(kirakara_show_unified_native_smoke
             PRIVATE UNICODE _UNICODE NOMINMAX)
         target_link_libraries(kirakara_show_unified_native_smoke
-            PRIVATE show_host d3d11 psapi)
+            PRIVATE show_host d3d11 psapi ole32 windowscodecs uuid)
         if(MINGW)
             target_link_options(kirakara_show_unified_native_smoke PRIVATE
                 -municode -static -static-libgcc -static-libstdc++)

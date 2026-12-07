@@ -871,6 +871,7 @@ struct PreviewRenderer {
     }
 
     void discard_target() {
+        canvas_size = {};
         clear_role_bitmap_cache();
         clear_brush_cache();
         clear_glyph_bmp_cache();
@@ -1001,6 +1002,7 @@ struct PreviewRenderer {
     }
 
     bool ensure_target(HWND hwnd) {
+        canvas_size = {};
         if (target) return true;
         RECT rect{};
         GetClientRect(hwnd, &rect);
