@@ -1,6 +1,7 @@
 #include "../apps/show_host/cast/cast_overlay_renderer.h"
 #include "../apps/show_host/cast/cast_pipeline_diagnostics.h"
 #include "../apps/show_host/overlay/host_hud_renderer.h"
+#include "../apps/show_host/overlay/host_hud_blitter.h"
 #include "../apps/show_host/overlay/host_announcement_renderer.h"
 
 #include "kirakara/show/timeline.hpp"
@@ -507,6 +508,53 @@ int main() {
                 "4->2->1->empty and rewind match clean redraw without stale coverage");
             expect(overlay.render(paged, empty_title, time, engine, page_style, 19,
                 lyric_renderer, &title_renderer) && !overlay.frame().changed, "held paged snapshot reuses overlay");
+        }
+    }
+    {
+        win32::D3D11TextureSurface reference, red, blue, green;
+        expect(reference.resize_on_device(device,320,180)
+            && red.resize_on_device(device,16,16) && blue.resize_on_device(device,16,16)
+            && green.resize_on_device(device,16,16), "layer order reference surfaces");
+        for (const auto& pair : {std::pair{&red,Color{1,0,0,1}},
+                std::pair{&blue,Color{0,0,1,1}},std::pair{&green,Color{0,1,0,1}}}) {
+            pair.first->begin_draw(); pair.first->clear(pair.second);
+            expect(pair.first->end_draw(),"layer test fill"); pair.first->flush_d2d();
+        }
+        const auto paged=parse_lrc("【>LRLR】\n[00:10:00]{A|a>aa}[00:11:00]\n"
+            "[00:10:00]{B|b>bb}[00:11:00]\n[00:10:00]{C|c>cc}[00:11:00]\n"
+            "[00:10:00]{D|d>dd}[00:11:00]\n【>LR】\n"
+            "[00:30:00]{E|e>ee}[00:31:00]\n[00:30:00]{F|f>ff}[00:31:00]",engine).document;
+        HostHudBlitter low,card,high;
+        HostHudLayers layers;
+        layers.announcement={blue.native_texture(),0,0,310,100,1,true,.65F};
+        layers.card={red.native_texture(),0,10,300,165,1,true,.7F};
+        layers.action={green.native_texture(),20,40,120,70,1,true,.8F};
+        for(int step=0;step<9;++step) {
+            if(step==1) layers.card.opacity=.3F;
+            if(step==2) {layers.card.height=100;layers.action.y=105;}
+            if(step==3) {layers.card.height=165;layers.action.y=40;}
+            if(step==4) layers.action.visible=false;
+            if(step==5) layers.card.visible=false;
+            if(step==6) {layers.card.visible=true;layers.card.x=140;layers.card.width=160;}
+            if(step==7) layers.announcement.visible=false;
+            const double time=step==8?30.5:10.5;
+            expect(overlay.render(paged,empty_title,time,engine,style,20,
+                lyric_renderer,&title_renderer,&layers),"layered multiline transition");
+            reference.begin_draw(); reference.clear({0,0,0,0});
+            expect(reference.end_draw(),"reference clear");
+            expect(low.draw(reference.native_render_target(),layers.announcement)
+                && card.draw(reference.native_render_target(),layers.card),"low HUD before text");
+            expect(lyric_renderer.attach_native_target(reference.native_render_target())
+                && lyric_renderer.render_overlay(paged,time,engine,style),"reference program");
+            expect(high.draw(reference.native_render_target(),layers.action),"action above program");
+            reference.flush_d2d();
+            const auto actual=read_bgra(device,context,static_cast<ID3D11Texture2D*>(overlay.frame().texture));
+            expect(actual==read_bgra(device,context,static_cast<ID3D11Texture2D*>(reference.native_texture())),
+                "retained Cast A equals clean low-HUD / text / action composition");
+            const auto version=overlay.frame().content_version;
+            expect(overlay.render(paged,empty_title,time,engine,style,20,
+                lyric_renderer,&title_renderer,&layers)&&overlay.frame().content_version==version,
+                "unchanged layered frame performs no GPU redraw");
         }
     }
     overlay.reset();
