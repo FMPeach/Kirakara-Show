@@ -230,6 +230,7 @@ int main(int argc,char** argv) {
             };
             clear(held);const auto clean=held.read_rgba8();
             HostHudRetainedBgraLayer retained;
+            retained.set_program({.clear_color={.2F,.3F,.4F,1}},nullptr);
             HostHudBlitter direct;
             text.text=L"暂停或空闲仍然滚动的公告";++text.submission;
             bool changed{};
@@ -242,7 +243,7 @@ int main(int argc,char** argv) {
                 expect(direct.draw(reference.native_render_target(),layers.announcement),"reference overlay");
                 expect(held.read_rgba8()==reference.read_rgba8(),"retained ticker never compounds alpha");
             }
-            expect(retained.captures()==1,"held video underlay captured once");
+            expect(retained.program_updates()==1,"held background retained without copying underlays");
             expect(retained.apply(held.native_render_target(),{},false,changed)
                 &&held.read_rgba8()==clean,"hiding ticker restores exact original frame");
         }
@@ -263,6 +264,7 @@ int main(int argc,char** argv) {
             layers.card={red.native_texture(),30,25,50,20,1,true};
             layers.action={green.native_texture(),40,30,20,10,1,true};
             HostHudRetainedBgraLayer retained;
+            retained.set_program({.clear_color={.2F,.3F,.4F,1}},nullptr);
             HostHudBlitter ann,card,action;
             bool changed{},first=true;
             for(const auto alpha:{1.F,.5F,0.F}) {
@@ -277,7 +279,7 @@ int main(int argc,char** argv) {
                 expect(held.read_rgba8()==reference.read_rgba8(),
                     "card and action remain above a fading strip without accumulated alpha");
             }
-            expect(retained.captures()==3,"overlap fading reuses all three clean underlays");
+            expect(retained.program_updates()==1,"overlap fading reuses the same program background");
         }
 
         if(argc>1 && std::string_view(argv[1])!="--soak-seconds") {

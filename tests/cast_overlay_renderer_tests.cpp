@@ -525,6 +525,10 @@ int main() {
             "[00:10:00]{D|d>dd}[00:11:00]\n【>LR】\n"
             "[00:30:00]{E|e>ee}[00:31:00]\n[00:30:00]{F|f>ff}[00:31:00]",engine).document;
         HostHudBlitter low,card,high;
+        win32::D3D11TextureSurface bgra;
+        expect(bgra.resize_on_device(device,320,180),"B/C retained target");
+        HostHudRetainedBgraLayer retained;
+        win32::RecordedDrawing program;
         HostHudLayers layers;
         layers.announcement={blue.native_texture(),0,0,310,100,1,true,.65F};
         layers.card={red.native_texture(),0,10,300,165,1,true,.7F};
@@ -538,6 +542,19 @@ int main() {
             if(step==6) {layers.card.visible=true;layers.card.x=140;layers.card.width=160;}
             if(step==7) layers.announcement.visible=false;
             const double time=step==8?30.5:10.5;
+            const bool fresh=step==0 || step==8;
+            if(fresh) {
+                bgra.begin_draw(); bgra.clear({.15F,.25F,.35F,1});
+                expect(bgra.end_draw() && program.begin(bgra.native_render_target()),"B/C new base and recording");
+                expect(lyric_renderer.attach_target({RenderTargetKind::direct2d_render_target,
+                    bgra.native_render_target(),320,180})
+                    && lyric_renderer.render_overlay(paged,time,engine,style)
+                    && program.finish(),"retain program at accepted time");
+                retained.set_program({.clear_color={.15F,.25F,.35F,1}},&program);
+            }
+            bool changed{};
+            expect(retained.apply(bgra.native_render_target(),layers,fresh,changed)&&changed,
+                "B/C layered live or held update");
             expect(overlay.render(paged,empty_title,time,engine,style,20,
                 lyric_renderer,&title_renderer,&layers),"layered multiline transition");
             reference.begin_draw(); reference.clear({0,0,0,0});
@@ -551,6 +568,18 @@ int main() {
             const auto actual=read_bgra(device,context,static_cast<ID3D11Texture2D*>(overlay.frame().texture));
             expect(actual==read_bgra(device,context,static_cast<ID3D11Texture2D*>(reference.native_texture())),
                 "retained Cast A equals clean low-HUD / text / action composition");
+            reference.begin_draw(); reference.clear({.15F,.25F,.35F,1});
+            expect(reference.end_draw() && low.draw(reference.native_render_target(),layers.announcement)
+                && card.draw(reference.native_render_target(),layers.card),"B/C reference low stack");
+            expect(lyric_renderer.attach_native_target(reference.native_render_target())
+                && lyric_renderer.render_overlay(paged,time,engine,style)
+                && high.draw(reference.native_render_target(),layers.action),"B/C reference high stack");
+            reference.flush_d2d(); bgra.flush_d2d();
+            expect(read_bgra(device,context,static_cast<ID3D11Texture2D*>(bgra.native_texture()))
+                ==read_bgra(device,context,static_cast<ID3D11Texture2D*>(reference.native_texture())),
+                "retained B/C equals fresh composition after opacity, bounds and page changes");
+            expect(retained.apply(bgra.native_render_target(),layers,false,changed)&&!changed,
+                "unchanged B/C snapshot performs no region drawing");
             const auto version=overlay.frame().content_version;
             expect(overlay.render(paged,empty_title,time,engine,style,20,
                 lyric_renderer,&title_renderer,&layers)&&overlay.frame().content_version==version,

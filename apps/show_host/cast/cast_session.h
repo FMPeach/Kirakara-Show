@@ -91,6 +91,8 @@ struct CastSession {
     HostHudActionRenderer hud_action_renderer;
     HostAnnouncementRenderer announcement_renderer;
     HostHudRetainedBgraLayer hud_bgra_layer;
+    kirakara::show::win32::RecordedDrawing bgra_program;
+    std::shared_ptr<const DecodedD3D11VideoFrame> bgra_background_picture;
     std::shared_ptr<const CastNormalizedVideoFrame> last_overlay_base;
     std::shared_ptr<const CastProgramSnapshot> last_overlay_program;
     double last_overlay_time{};

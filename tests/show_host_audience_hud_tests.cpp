@@ -122,17 +122,18 @@ int main(int argc, char** argv) {
             const auto original = target.read_rgba8();
             auto card = renderer.render(device.native_d3d_device(), 640, 360, &state, image, true);
             HostHudRetainedBgraLayer layer;
+            layer.set_program({.clear_color={.15F,.25F,.35F,1}},nullptr);
             bool changed{};
             expect(layer.apply(target.native_render_target(), {card, {}}, true, changed) && changed,
                 "Cast C draws cached card over clean base");
             expect(target.read_rgba8() != original, "card pixels visible in C");
             for (int i = 0; i < 100; ++i) expect(layer.apply(target.native_render_target(), {card, {}}, false, changed)
                 && !changed, "retained C frame skips all drawing");
-            expect(layer.captures() == 1, "only one bounded underlay capture");
+            expect(layer.program_updates() == 1, "one retained background identity, no underlay copies");
             const auto full_opacity = target.read_rgba8();
             card.opacity = .5F;
             expect(layer.apply(target.native_render_target(), {card, {}}, false, changed) && changed
-                && target.read_rgba8() != full_opacity && layer.captures() == 1,
+                && target.read_rgba8() != full_opacity && layer.program_updates() == 1,
                 "Cast C fades against its original bounded underlay without recapture");
             expect(layer.apply(target.native_render_target(), {card, {}}, false, changed) && !changed,
                 "constant partial opacity remains static");
@@ -151,6 +152,7 @@ int main(int argc, char** argv) {
             HostHudRenderer anchor;
             HostHudActionRenderer actions;
             HostHudRetainedBgraLayer layer;
+            layer.set_program({.clear_color={.15F,.25F,.35F,1}},nullptr);
             HostHudState content;
             content.options = {true, true, false};
             content.current = {L"当前播放", L"演唱者"};
@@ -171,7 +173,7 @@ int main(int argc, char** argv) {
                     && layers.action.x + layers.action.width == layers.card.x + layers.card.width,
                 "action right-aligns to the live QR");
             expect(layer.apply(target.native_render_target(), layers, true, changed)
-                && changed && layer.captures() == 2, "C captures both clean tile regions");
+                && changed && layer.program_updates() == 1, "C retains one clean background for both tiles");
             const auto qr_and_pause = target.read_rgba8();
 
             phase.queue_visible = true; phase.monotonic_seconds = 2;
@@ -212,10 +214,10 @@ int main(int argc, char** argv) {
                 && layers.action.y == 13, "offline action falls back to the upper corner");
             expect(layer.apply(target.native_render_target(), layers, false, changed) && changed,
                 "offline removes only the QR");
-            const auto underlay_count = layer.captures();
+            const auto underlay_count = layer.program_updates();
             layers.action.opacity = .5F;
             expect(layer.apply(target.native_render_target(), layers, false, changed) && changed
-                && layer.captures() == underlay_count, "fade reuses action underlay while video is retained");
+                && layer.program_updates() == underlay_count, "fade retains the same program and video");
             expect(layer.apply(target.native_render_target(), {}, false, changed) && changed
                 && target.read_rgba8() == original, "both old C regions restore pixel-exactly");
             expect(actions.rasterizations() == 1, "moves, rows and disconnect never rerasterize pause");

@@ -171,10 +171,6 @@ struct CastClockTick {
 // Keep media pixels and program time frozen during load, but let the existing
 // output tick update independent HUD pixels (including the scrolling strip).
 static void refresh_cast_keepalive_hud(CastSession& cast) {
-    const auto state=cast.program.hud_state?cast.program.hud_state->load():nullptr;
-    const auto text=cast.program.announcement?cast.program.announcement->load():nullptr;
-    if ((!state || !state->options.announcement_enabled || !text || !text->visible)
-            && !cast.announcement_renderer.visible()) return;
     const auto snapshot = cast.program_snapshot.load(std::memory_order_acquire);
     if (!snapshot) return;
     const auto hud = render_cast_hud(cast, *snapshot);
@@ -1751,6 +1747,7 @@ void render_cast_frame(CastSession& cast) {
         }
         const auto normalize_finished = CastPipelineDiagnostics::qpc_now();
         if (composed_video) {
+            host.cast.bgra_background_picture = decoded;
             const bool repeated = host.cast.last_decoded_identity_valid
                 && host.cast.last_decoded_generation == decoded->generation()
                 && host.cast.last_decoded_frame_id == decoded->frame_id();
@@ -1795,6 +1792,10 @@ void render_cast_frame(CastSession& cast) {
     const bool lyric_overlay_active = video_frame_on_time
         && !host.playback.document.lines.empty();
     bool rendered_lyrics{};
+    if (composed_new_cast_frame) {
+        host.cast.bgra_program.reset();
+        if (!composed_video) host.cast.bgra_background_picture.reset();
+    }
     if (!holding_last_complete_cast_frame
             && (title_overlay_active || lyric_overlay_active)) {
         cast_renderer.invalidate_idle_frame();
@@ -1803,27 +1804,30 @@ void render_cast_frame(CastSession& cast) {
         auto& surface = compositor.overlay_surface();
         const auto frame = compositor.current_frame();
         if (frame.overlay_render_target) {
+            if (!host.cast.bgra_program.begin(frame.overlay_render_target)) return;
             // begin_frame() already cleared the previous program frame and
             // compose_*() populated its video/idle background.  Render the
             // title and lyrics over that existing frame; neither renderer may
             // clear the video underneath it.
             if (title_overlay_active
                     && host.cast.title_renderer.attach_native_target(
-                        frame.overlay_render_target)) {
+                        frame.overlay_render_target,canvas.width,canvas.height)) {
                 static_cast<void>(host.cast.title_renderer.render(
                     host.playback.config.song_title,
                     stage_time,
                     host.playback.config.engine.fade_duration));
             }
             if (lyric_overlay_active
-                    && host.cast.lyric_renderer.attach_native_target(
-                        frame.overlay_render_target)) {
+                    && host.cast.lyric_renderer.attach_target({
+                        kirakara::show::RenderTargetKind::direct2d_render_target,
+                        frame.overlay_render_target,canvas.width,canvas.height})) {
                 rendered_lyrics = host.cast.lyric_renderer.render_overlay(
                     host.playback.document,
                     lyric_time.value_or(stage_time),
                     host.playback.config.engine,
                     host.playback.config.style);
             }
+            if (!host.cast.bgra_program.finish()) return;
         }
         host.cast.pipeline_diagnostics.record_duration(
             CastPipelineEvent::overlay_draw,
@@ -1835,8 +1839,10 @@ void render_cast_frame(CastSession& cast) {
                 | (lyric_overlay_active ? 2 : 0));
     }
     bool hud_changed{};
-    static_cast<void>(host.cast.hud_bgra_layer.apply(compositor.current_frame().overlay_render_target,
-        render_cast_hud(host.cast, *host.program), composed_new_cast_frame, hud_changed));
+    if (composed_new_cast_frame) host.cast.hud_bgra_layer.set_program(compositor.background(),
+        host.cast.bgra_program.valid()?&host.cast.bgra_program:nullptr);
+    if (!host.cast.hud_bgra_layer.apply(compositor.current_frame().overlay_render_target,
+        render_cast_hud(host.cast, *host.program), composed_new_cast_frame, hud_changed)) return;
     composed_new_cast_frame = composed_new_cast_frame || hud_changed;
     if (composed_new_cast_frame) {
         // CastStageRenderer defers intermediate D2D flushes. Submit the fully
@@ -1946,6 +1952,8 @@ CastVideoBufferSnapshot cast_buffer_snapshot(
 }
 
 void reset_cast_nv12_pipeline(CastSession& cast) noexcept {
+    cast.bgra_program.reset();
+    cast.bgra_background_picture.reset();
     cast.last_overlay_base.reset();
     cast.last_overlay_program.reset();
     cast.last_overlay_lyric_time.reset();
