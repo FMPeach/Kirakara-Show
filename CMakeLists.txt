@@ -330,6 +330,18 @@ if(WIN32)
         add_test(NAME kirakara_show_physical_hud_output_tests
             COMMAND kirakara_show_physical_hud_output_tests)
 
+        add_executable(kirakara_show_native_layer_submission_tests
+            tests/native_layer_submission_tests.cpp)
+        target_compile_definitions(kirakara_show_native_layer_submission_tests PRIVATE NOMINMAX)
+        target_link_libraries(kirakara_show_native_layer_submission_tests PRIVATE
+            kirakara_show_host_hud dcomp d3d11 dxgi ole32)
+        if(MINGW)
+            target_link_options(kirakara_show_native_layer_submission_tests PRIVATE
+                -static -static-libgcc -static-libstdc++)
+        endif()
+        add_test(NAME kirakara_show_native_layer_submission_tests
+            COMMAND kirakara_show_native_layer_submission_tests)
+
         add_executable(kirakara_show_hud_program_layers_tests tests/host_hud_program_layers_tests.cpp)
         target_compile_definitions(kirakara_show_hud_program_layers_tests PRIVATE NOMINMAX)
         target_link_libraries(kirakara_show_hud_program_layers_tests PRIVATE kirakara_show_host_hud d3d11 dxgi ole32 windowscodecs uuid)
