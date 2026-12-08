@@ -37,7 +37,7 @@ struct PhysicalHudOutput::Impl {
     UnifiedStageProgramFrame program;
     HostHudLayers hud;
     std::uint32_t width{}, height{}, canvas_width{}, canvas_height{};
-    std::uint64_t submitted{}, revision{};
+    std::uint64_t submitted{}, submitted_program{}, revision{};
     bool force_upload{}, transform_dirty{};
     HRESULT error{S_OK};
 
@@ -56,7 +56,7 @@ struct PhysicalHudOutput::Impl {
         root.Reset(); target.Reset(); composition.Reset();
         context.Reset(); device.Reset();
         window = nullptr; width = height = canvas_width = canvas_height = 0;
-        submitted = 0; force_upload = transform_dirty = false;
+        submitted = submitted_program = 0; force_upload = transform_dirty = false;
     }
 
     bool initialize(HWND hwnd, ID3D11Device* requested_device) {
@@ -178,10 +178,12 @@ struct PhysicalHudOutput::Impl {
         }
         const std::array frames{background, next_hud.announcement, next_hud.card, foreground, next_hud.action};
         bool dirty = force_upload, order_dirty = force_upload;
-        std::uint64_t uploads{};
+        std::uint64_t uploads{}, program_uploads{};
         for (std::size_t i = 0; i < layers.size(); ++i) {
             const auto generation = candidate.valid() && (i == 0 || i == 3) ? candidate.timing.generation : 0;
+            const auto before=uploads;
             if (!update(layers[i], frames[i], generation, dirty, order_dirty, uploads)) return false;
+            if(i==0 || i==3) program_uploads+=uploads-before;
         }
         if (order_dirty) {
             if (!check(root->RemoveAllVisuals())) return false;
@@ -202,6 +204,7 @@ struct PhysicalHudOutput::Impl {
         if (dirty && !check(composition->Commit())) return false;
         // Only complete commits update accepted identity and read leases.
         program = candidate; hud = next_hud; submitted += uploads;
+        submitted_program+=program_uploads;
         force_upload = transform_dirty = false;
         return check(S_OK);
     }
@@ -245,4 +248,5 @@ UnifiedStageProgramFrame PhysicalHudOutput::program_frame() const noexcept { ret
 void PhysicalHudOutput::shutdown() noexcept { impl_->shutdown(); }
 bool PhysicalHudOutput::initialized() const noexcept { return impl_->target != nullptr; }
 std::uint64_t PhysicalHudOutput::submissions() const noexcept { return impl_->submitted; }
+std::uint64_t PhysicalHudOutput::program_submissions() const noexcept { return impl_->submitted_program; }
 std::int32_t PhysicalHudOutput::last_error() const noexcept { return impl_->error; }

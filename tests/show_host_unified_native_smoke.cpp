@@ -1,5 +1,6 @@
 #include "../apps/show_host/show_host_api.h"
 #include "hud_test_image.h"
+#include "overlay_test_fixture.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -176,6 +177,7 @@ HWND find_any_window_by_class(const wchar_t* class_name) {
 }
 
 ID3D11Device* create_stage_device() {
+    if(auto selected=layer_test_device()) return selected.Detach();
     constexpr D3D_FEATURE_LEVEL levels[]{
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,

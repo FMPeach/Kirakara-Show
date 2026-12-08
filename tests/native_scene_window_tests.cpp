@@ -62,6 +62,16 @@ int compare(const std::vector<std::uint8_t>& a,const std::vector<std::uint8_t>& 
     std::cout<<" max="<<maximum<<" mean="<<double(total)/(a.size()/4*3)<<'\n';
     return maximum;
 }
+void scaled_samples(const std::vector<std::uint8_t>& expected,const std::vector<std::uint8_t>& actual,
+        UINT w,UINT h) {
+    for(const POINT point:std::array<POINT,8>{{{10,10},{65,25},{90,45},{130,65},
+            {175,95},{240,130},{300,180},{370,205}}}) {
+        const auto before=(std::size_t(point.y)*width+point.x)*4;
+        const auto after=(std::size_t(UINT((point.y+.5F)*h/height))*w+UINT((point.x+.5F)*w/width))*4;
+        for(int c=0;c<3;++c) check(std::abs(int(expected[before+c])-int(actual[after+c]))<=2,
+            "all five layers share the resize transform");
+    }
+}
 }
 
 int main() {
@@ -121,9 +131,36 @@ int main() {
             std::cout<<"scene "<<frame;check(compare(expected,screen(window))<=2,"actual scene pixels and order");
             const auto uploads=output.submissions();
             check(output.present_program(program,hud)&&output.submissions()==uploads,"static reuse");
+            const auto program_uploads=output.program_submissions();
+            auto moving=hud;moving.action.x+=3;
+            check(output.present(moving) && output.program_submissions()==program_uploads,
+                "HUD-only movement never recopies program planes");
+            check(output.present(hud),"restore HUD position");
             if(frame==5) {
                 check(output.recover_output(),"recover complete accepted scene");
                 std::cout<<"recovered";check(compare(expected,screen(window))<=2,"recovered pixels");
+            }
+            if(frame==7) {
+                D3D11TextureSurface wrong_device,new_background;
+                check(wrong_device.resize(width,height)
+                    && new_background.resize_on_device(device,width,height),"failed-update fixtures");
+                fill(wrong_device,{1,0,0,1});fill(new_background,{1,0,0,1});
+                auto invalid=program;invalid.timing.frame_id+=100;
+                invalid.background=lease(new_background,invalid.timing);
+                invalid.foreground=lease(wrong_device,invalid.timing);
+                auto wrong_hud=hud;wrong_hud.card.visible=!hud.card.visible;
+                check(!output.present_program(invalid,wrong_hud),"reject foreign foreground after earlier surface writes");
+                check(output.last_timing().frame_id==program.timing.frame_id,"failed scene keeps accepted identity");
+                std::cout<<"uncommitted failure";check(compare(expected,screen(window))<=2,"partial scene never reaches screen");
+                check(output.present(hud),"restore every accepted surface before another HUD commit");
+                std::cout<<"repaired";check(compare(expected,screen(window))<=2,"accepted scene survives failed update");
+            }
+            if(frame==9) {
+                for(const SIZE size:std::array<SIZE,4>{{{576,324},{320,180},{512,288},{384,216}}}) {
+                    check(SetWindowPos(window,nullptr,0,0,size.cx,size.cy,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER),"resize HWND");
+                    check(output.resize(size.cx,size.cy)&&output.present(hud),"commit unified scene transform");
+                    scaled_samples(expected,screen(window),size.cx,size.cy);
+                }
             }
         }
         output.shutdown();flat.shutdown();DestroyWindow(window);window=nullptr;

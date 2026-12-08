@@ -102,6 +102,26 @@ int main() {
             "HUD changes never render or publish clean preview frames");
         expect(clean->timing.generation == 1 && clean->timing.frame_id == 0,
             "HUD leaves program identity untouched");
+        expect(renderer.render({.timing={2,1,0,166667},
+            .idle_color={0,.25F,0,1},.separate_program=true,.publish_clean_frame=false})
+                ==UnifiedStageRenderResult::published,"publish independent program planes");
+        const auto accepted=renderer.program_frame();
+        expect(output.present_program(accepted,layers),"commit full physical scene");
+        const auto program_uploads=output.program_submissions();
+        layers.card.visible=true;layers.card.x+=7;
+        expect(output.present(layers) && output.program_submissions()==program_uploads,
+            "changing HUD never uploads or draws program again");
+        UnifiedStageRenderer foreign;
+        expect(foreign.configure({StageOutputRole::physical_display,640,360}),"foreign-device renderer");
+        expect(foreign.render({.timing={2,2,166667,166667},.separate_program=true,
+            .publish_clean_frame=false})==UnifiedStageRenderResult::published,"foreign program");
+        auto invalid=accepted;invalid.foreground=foreign.program_frame().foreground;
+        invalid.timing.frame_id=2;
+        auto changed=layers;changed.card.visible=false;
+        expect(!output.present_program(invalid,changed),"reject incompatible foreground after HUD edits");
+        expect(output.last_timing().frame_id==1,"partial update cannot advance presentation identity");
+        expect(output.present(layers) && output.last_timing().frame_id==1,
+            "repair entire accepted scene before HUD-only commit");
         expect(presenter.repeat_last(false), "base presenter remains functional");
         output.shutdown();
         expect(presenter.repeat_last(false), "detaching HUD preserves base presenter");

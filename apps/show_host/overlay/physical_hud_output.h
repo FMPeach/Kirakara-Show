@@ -28,6 +28,7 @@ public:
     void shutdown() noexcept;
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] std::uint64_t submissions() const noexcept;
+    [[nodiscard]] std::uint64_t program_submissions() const noexcept;
     [[nodiscard]] std::int32_t last_error() const noexcept;
 
 private:

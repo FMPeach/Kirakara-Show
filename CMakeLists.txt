@@ -801,10 +801,11 @@ if(WIN32)
             tests/show_host_unified_native_smoke.cpp)
         target_compile_features(kirakara_show_unified_native_smoke
             PRIVATE cxx_std_20)
+        target_include_directories(kirakara_show_unified_native_smoke PRIVATE include)
         target_compile_definitions(kirakara_show_unified_native_smoke
             PRIVATE UNICODE _UNICODE NOMINMAX)
         target_link_libraries(kirakara_show_unified_native_smoke
-            PRIVATE show_host d3d11 psapi ole32 windowscodecs uuid)
+            PRIVATE show_host d3d11 dxgi psapi ole32 windowscodecs uuid)
         if(MINGW)
             target_link_options(kirakara_show_unified_native_smoke PRIVATE
                 -municode -static -static-libgcc -static-libstdc++)
@@ -816,6 +817,7 @@ if(WIN32)
             tests/show_host_stage_visual_smoke.cpp)
         target_compile_features(kirakara_show_stage_visual_smoke
             PRIVATE cxx_std_20)
+        target_include_directories(kirakara_show_stage_visual_smoke PRIVATE include)
         target_compile_definitions(kirakara_show_stage_visual_smoke
             PRIVATE UNICODE _UNICODE NOMINMAX)
         target_link_libraries(kirakara_show_stage_visual_smoke
