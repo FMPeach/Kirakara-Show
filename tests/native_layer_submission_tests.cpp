@@ -2,6 +2,7 @@
 #include "../apps/show_host/overlay/host_hud_blitter.h"
 #include "kirakara/show/win32/lyric_renderer.hpp"
 #include "kirakara/show/win32/song_title_renderer.hpp"
+#include "kirakara/show/win32/unified_stage_renderer.hpp"
 
 #include <dcomp.h>
 #include <algorithm>
@@ -134,6 +135,13 @@ void pixels(const ProjectParseResult& project, ID3D11Device* selected) {
         target.flush_d2d();
     };
     HostHudBlitter blitter;
+    UnifiedStageRenderer layered;
+    check(layered.configure({StageOutputRole::physical_display,1280,720},3,
+        reference.native_d3d_device()), "production layered producer");
+    auto preview = layered.subscribe();
+    auto* device = static_cast<ID3D11Device*>(reference.native_d3d_device());
+    ComPtr<ID3D11DeviceContext> context; device->GetImmediateContext(&context);
+    std::uint64_t frame_id{};
     int maximum_error{};
     for (const auto time : {1.0, 5.0, 15.0, 119.92, 127.13, 134.68}) {
         fill(reference, {.12F, .18F, .24F, 1}); paint(reference, time);
@@ -148,6 +156,19 @@ void pixels(const ProjectParseResult& project, ID3D11Device* selected) {
             maximum_error = std::max(maximum_error, error);
             check(error <= 1, "transparent program preserves direct pixels (one LSB tolerance)");
         }
+        check(layered.render({.timing={1,++frame_id,std::int64_t(time*10000000),166667},
+            .project_time=time,.lyrics=&project.document,.config=&project.config,
+            .idle_color={.12F,.18F,.24F,1},.separate_program=true})
+                == UnifiedStageRenderResult::published, "layered producer real fixture");
+        const auto clean=preview.take_latest();
+        check(bool(clean), "layered producer preview");
+        const auto produced=read_region(device,context.Get(),
+            static_cast<ID3D11Texture2D*>(clean->native_resource),{0,0},1280,720,0);
+        std::vector<std::uint8_t> baseline(expected.size());
+        check(reference.read_bgra8_into(baseline.data()), "direct production baseline");
+        for (std::size_t i=0;i<baseline.size();++i)
+            check(std::abs(int(baseline[i])-int(produced[i]))<=1,
+                "production scene and clean preview preserve real layout and ink");
     }
     std::cout << "transparent_program_max_channel_error=" << maximum_error << '\n';
 }

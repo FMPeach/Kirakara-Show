@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <windows.h>
+#include <d3d11.h>
 
 namespace kirakara::show::win32 {
 namespace {
@@ -112,6 +113,10 @@ struct UnifiedStageRenderer::Impl {
     D3D11TextureSurface video_base_surface;
     StageFramePool pool;
     StageFrameHub hub;
+    StageFramePool background_pool;
+    StageFramePool preview_pool;
+    UnifiedStageProgramFrame layered_frame;
+    bool layered_background_has_video{};
     std::unique_ptr<TargetRenderers> target_renderers;
     bool is_configured{};
     std::uint64_t rendered{};
@@ -161,6 +166,9 @@ struct UnifiedStageRenderer::Impl {
             return false;
         }
         is_configured = false;
+        layered_frame = {};
+        background_pool = StageFramePool{};
+        preview_pool = StageFramePool{};
         release_target_renderers();
         video_base_surface = D3D11TextureSurface{};
         invalidate_video_base();
@@ -193,6 +201,142 @@ struct UnifiedStageRenderer::Impl {
         return true;
     }
 
+    bool paint_program(const UnifiedStageRenderRequest& request, void* target) {
+        auto* renderers = request.config
+                && (request.draw_song_title || request.draw_lyrics)
+            ? renderers_for(target) : nullptr;
+        if (request.config && (request.draw_song_title || request.draw_lyrics)
+                && !renderers) {
+            return false;
+        }
+        struct CancelRecording {
+            RecordedDrawing& drawing;
+            ~CancelRecording() { drawing.cancel(); }
+        } cancel_recording{program_drawing};
+        if (request.record_program) {
+            if (!program_drawing.begin(target)) return false;
+            if (renderers && (!renderers->lyrics.attach_target({RenderTargetKind::direct2d_render_target,
+                    target,profile.width,profile.height})
+                || !renderers->title.attach_native_target(target,profile.width,profile.height)))
+                return false;
+        }
+        if (request.config && request.draw_song_title) {
+            OptionalTiming timing(request.diagnostics
+                ? &request.diagnostics->title_render_qpc : nullptr);
+            if (!title_cache_generation_valid
+                    || title_cache_generation != request.timing.generation) {
+                // A block bitmap includes its design-space destination. Never
+                // let repeated singer/credit text reuse the previous song's
+                // placement. This runs once per song generation, not per frame.
+                renderers->title.invalidate_block_cache();
+                title_cache_generation = request.timing.generation;
+                title_cache_generation_valid = true;
+            }
+            if (!renderers->title.render(request.config->song_title,
+                        request.project_time,
+                        request.config->engine.fade_duration)) {
+                return false;
+            }
+        }
+        if (request.lyrics && request.config && request.draw_lyrics) {
+            OptionalTiming timing(request.diagnostics
+                ? &request.diagnostics->lyric_render_qpc : nullptr);
+            if (renderers->lyrics.font_families() != request.config->font_families)
+                renderers->lyrics.set_font_families(request.config->font_families);
+            if (!renderers->lyrics.render_overlay(*request.lyrics,
+                        request.lyric_project_time.value_or(request.project_time),
+                        request.config->engine,
+                        request.config->style)) {
+                return false;
+            }
+        }
+        if (request.record_program && (!program_drawing.finish() || !program_drawing.draw(target)))
+            return false;
+        return true;
+    }
+
+    bool configure_plane_pool(StageFramePool& next) {
+        if (next.configured()) return true;
+        const auto* domain = &compositor.overlay_surface();
+        return next.configure(profile, [domain](const StageOutputProfile& p, std::size_t) {
+            return D3D11StageFrameResource::create(p, *domain);
+        }, pool.capacity());
+    }
+
+    bool publish_layered_preview(bool flush) {
+        if (!layered_frame.valid() || !configure_plane_pool(preview_pool)) return false;
+        auto write = preview_pool.try_acquire();
+        if (!write) return false; // Preview pressure never rejects an audience frame.
+        auto* output = dynamic_cast<D3D11StageFrameResource*>(write.resource());
+        auto* background = static_cast<ID3D11Texture2D*>(layered_frame.background->native_resource);
+        auto* foreground = layered_frame.foreground->native_resource;
+        if (!output || !background) return false;
+        auto* device = static_cast<ID3D11Device*>(compositor.current_frame().d3d_device);
+        ID3D11DeviceContext* context{}; device->GetImmediateContext(&context);
+        context->CopyResource(static_cast<ID3D11Texture2D*>(output->surface().native_texture()), background);
+        context->Release();
+        if (!compositor.prepare_frame_on(output->surface(), profile.width, profile.height)
+            || !compositor.composite_video_texture(foreground, profile.width, profile.height)) return false;
+        output->surface().flush_d2d();
+        if (flush) output->surface().flush_d3d();
+        auto frame = write.publish(layered_frame.timing);
+        return frame && hub.publish(frame) > 0;
+    }
+
+    UnifiedStageRenderResult render_layered(const UnifiedStageRenderRequest& request) {
+        if (!configure_plane_pool(background_pool)) return UnifiedStageRenderResult::render_failed;
+        auto foreground_write = pool.try_acquire();
+        if (!foreground_write) { ++dropped; return UnifiedStageRenderResult::dropped_no_free_frame; }
+        const bool new_background = !layered_frame.valid()
+            || layered_frame.timing.generation != request.timing.generation
+            || !video_base_valid || !same_color(cached_video_idle_color, request.idle_color)
+            || layered_background_has_video != (request.video_texture != nullptr)
+            || (request.video_texture ? !same_video_identity(cached_video_identity, request.video_identity)
+                : cached_video_identity.valid);
+        std::optional<StageFrameWriteLease> background_write;
+        if (new_background) {
+            background_write.emplace(background_pool.try_acquire());
+            if (!*background_write) { ++dropped; return UnifiedStageRenderResult::dropped_no_free_frame; }
+            OptionalTiming timer(request.diagnostics ? &request.diagnostics->video_composite_qpc : nullptr);
+            if (!compositor.begin_frame_on(video_base_surface, request.video_width, request.video_height,
+                    request.idle_color)
+                || (request.video_texture && !compositor.composite_video_texture(request.video_texture,
+                    request.video_width, request.video_height))) return UnifiedStageRenderResult::render_failed;
+            video_base_surface.flush_d2d();
+            auto* background = dynamic_cast<D3D11StageFrameResource*>(background_write->resource());
+            if (!background || !background->surface().copy_from(video_base_surface))
+                return UnifiedStageRenderResult::render_failed;
+        }
+        auto* foreground = dynamic_cast<D3D11StageFrameResource*>(foreground_write.resource());
+        if (!foreground || !compositor.begin_frame_on(foreground->surface(), 0, 0, {0,0,0,0}))
+            return UnifiedStageRenderResult::render_failed;
+        auto program_request = request;
+        program_request.record_program = false;
+        if (!paint_program(program_request, foreground->surface().native_render_target()))
+            return UnifiedStageRenderResult::render_failed;
+        foreground->surface().flush_d2d();
+        if (request.flush_d3d_before_publish) foreground->surface().flush_d3d();
+        UnifiedStageProgramFrame next;
+        next.background = new_background ? background_write->publish(request.timing) : layered_frame.background;
+        next.foreground = foreground_write.publish(request.timing);
+        next.timing = request.timing;
+        if (!next.valid()) return UnifiedStageRenderResult::render_failed;
+        layered_frame = std::move(next);
+        layered_background_has_video = request.video_texture != nullptr;
+        cached_video_identity = request.video_identity;
+        cached_video_idle_color = request.idle_color;
+        video_base_valid = true;
+        program_drawing_valid = false;
+        if (program_drawing.valid()) program_drawing.reset();
+        if (request.diagnostics) {
+            request.diagnostics->video_cache_refreshed = new_background;
+            request.diagnostics->video_cache_reused = !new_background;
+        }
+        if (request.publish_clean_frame) (void)publish_layered_preview(request.flush_d3d_before_publish);
+        ++rendered;
+        return UnifiedStageRenderResult::published;
+    }
+
     UnifiedStageRenderResult render(
             const UnifiedStageRenderRequest& request) {
         if (!is_configured || request.timing.duration_100ns <= 0
@@ -201,6 +345,7 @@ struct UnifiedStageRenderer::Impl {
         }
 
         if (request.diagnostics) *request.diagnostics = {};
+        if (request.separate_program) return render_layered(request);
         const auto pool_started = request.diagnostics ? qpc_now() : 0;
         auto write = pool.try_acquire();
         if (request.diagnostics) {
@@ -313,56 +458,7 @@ struct UnifiedStageRenderer::Impl {
         }
         auto* target = resource->surface().native_render_target();
         if (!target) return UnifiedStageRenderResult::render_failed;
-        auto* renderers = request.config
-                && (request.draw_song_title || request.draw_lyrics)
-            ? renderers_for(target) : nullptr;
-        if (request.config && (request.draw_song_title || request.draw_lyrics)
-                && !renderers) {
-            return UnifiedStageRenderResult::render_failed;
-        }
-        struct CancelRecording {
-            RecordedDrawing& drawing;
-            ~CancelRecording() { drawing.cancel(); }
-        } cancel_recording{program_drawing};
-        if (request.record_program) {
-            if (!program_drawing.begin(target)) return UnifiedStageRenderResult::render_failed;
-            if (renderers && (!renderers->lyrics.attach_target({RenderTargetKind::direct2d_render_target,
-                    target,profile.width,profile.height})
-                || !renderers->title.attach_native_target(target,profile.width,profile.height)))
-                return UnifiedStageRenderResult::render_failed;
-        }
-        if (request.config && request.draw_song_title) {
-            OptionalTiming timing(request.diagnostics
-                ? &request.diagnostics->title_render_qpc : nullptr);
-            if (!title_cache_generation_valid
-                    || title_cache_generation != request.timing.generation) {
-                // A block bitmap includes its design-space destination. Never
-                // let repeated singer/credit text reuse the previous song's
-                // placement. This runs once per song generation, not per frame.
-                renderers->title.invalidate_block_cache();
-                title_cache_generation = request.timing.generation;
-                title_cache_generation_valid = true;
-            }
-            if (!renderers->title.render(request.config->song_title,
-                        request.project_time,
-                        request.config->engine.fade_duration)) {
-                return UnifiedStageRenderResult::render_failed;
-            }
-        }
-        if (request.lyrics && request.config && request.draw_lyrics) {
-            OptionalTiming timing(request.diagnostics
-                ? &request.diagnostics->lyric_render_qpc : nullptr);
-            if (renderers->lyrics.font_families() != request.config->font_families)
-                renderers->lyrics.set_font_families(request.config->font_families);
-            if (!renderers->lyrics.render_overlay(*request.lyrics,
-                        request.lyric_project_time.value_or(request.project_time),
-                        request.config->engine,
-                        request.config->style)) {
-                return UnifiedStageRenderResult::render_failed;
-            }
-        }
-        if (request.record_program && (!program_drawing.finish() || !program_drawing.draw(target)))
-            return UnifiedStageRenderResult::render_failed;
+        if (!paint_program(request, target)) return UnifiedStageRenderResult::render_failed;
         {
             OptionalTiming timing(request.diagnostics
                 ? &request.diagnostics->d2d_flush_qpc : nullptr);
@@ -389,6 +485,7 @@ struct UnifiedStageRenderer::Impl {
         }
         program_drawing_timing = request.timing;
         program_drawing_valid = request.record_program;
+        layered_frame = {};
         ++rendered;
         return UnifiedStageRenderResult::published;
     }
@@ -399,6 +496,9 @@ struct UnifiedStageRenderer::Impl {
         // resource domain. Release the active target before the slots drop
         // their producer contexts.
         release_target_renderers();
+        layered_frame = {};
+        background_pool.retire_producer_access();
+        preview_pool.retire_producer_access();
         video_base_surface.retire_producer_access();
         invalidate_video_base();
         pool.retire_producer_access();
@@ -424,6 +524,10 @@ UnifiedStageProgramDrawing UnifiedStageRenderer::program_drawing() const noexcep
 void UnifiedStageRenderer::clear_program_drawing() noexcept {
     if (!impl_) return;
     impl_->program_drawing.reset(); impl_->program_drawing_valid=false;
+}
+
+UnifiedStageProgramFrame UnifiedStageRenderer::program_frame() const noexcept {
+    return impl_ ? impl_->layered_frame : UnifiedStageProgramFrame{};
 }
 
 bool UnifiedStageRenderer::configure(const StageOutputProfile& profile,

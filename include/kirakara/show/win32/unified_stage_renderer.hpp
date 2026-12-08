@@ -72,6 +72,19 @@ struct UnifiedStageRenderRequest {
     // Optional producer-thread drawing snapshot for regional audience output.
     // The ordinary immutable frame remains free of audience UI.
     bool record_program{};
+    // Native audience output keeps the program separate from its background.
+    // Flat-only clients retain the existing direct drawing path.
+    bool separate_program{};
+    bool publish_clean_frame{true};
+};
+
+struct UnifiedStageProgramFrame {
+    StageFrameLease background;
+    StageFrameLease foreground;
+    StageFrameTiming timing;
+    [[nodiscard]] bool valid() const noexcept {
+        return background && foreground && timing.duration_100ns > 0;
+    }
 };
 
 struct UnifiedStageProgramDrawing {
@@ -115,6 +128,8 @@ public:
     // Borrowed on the producer thread, until its next render/configure/retire.
     [[nodiscard]] UnifiedStageProgramDrawing program_drawing() const noexcept;
     void clear_program_drawing() noexcept;
+    // Read leases pin both planes; they never expose a writable presentation buffer.
+    [[nodiscard]] UnifiedStageProgramFrame program_frame() const noexcept;
 
     [[nodiscard]] std::uint64_t rendered_frames() const noexcept;
     [[nodiscard]] std::uint64_t dropped_frames() const noexcept;

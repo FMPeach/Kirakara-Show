@@ -646,6 +646,97 @@ void validate_profile(std::uint32_t width, std::uint32_t height) {
     expect(renderer.dropped_frames() == 0, "no pool drops");
 }
 
+void validate_separate_program() {
+    constexpr UINT width = 640, height = 360;
+    const auto project = parse_project_text("[00:00.00]alpha beta gamma\n[00:10.00]second line\n[00:20.00]third line");
+    UnifiedStageRenderer direct, layered;
+    expect(direct.configure({StageOutputRole::physical_display, width, height}), "direct baseline");
+    expect(layered.configure({StageOutputRole::physical_display, width, height}, 3,
+        direct.native_d3d_device()), "layered renderer on same device");
+    D3D11TextureSurface video;
+    expect(video.resize_on_device(direct.native_d3d_device(), 320, 240), "layered source");
+    video.begin_draw(); video.clear({.1F, .25F, .4F, 1});
+    expect(video.end_draw(), "layered source color"); video.flush_d2d();
+    auto reference = direct.subscribe(), preview = layered.subscribe();
+    UnifiedStageRenderRequest request;
+    request.timing = {1, 1, 20000000, 166667}; request.project_time = 2;
+    request.video_texture = video.native_texture(); request.video_width = 320; request.video_height = 240;
+    request.video_identity = {true, 1, 1, 320, 240};
+    request.lyrics = &project.document; request.config = &project.config;
+    expect(direct.render(request) == UnifiedStageRenderResult::published, "direct pixels");
+    auto expected = reference.take_latest();
+    request.separate_program = true;
+    expect(layered.render(request) == UnifiedStageRenderResult::published, "publish planes");
+    auto clean = preview.take_latest(); auto first = layered.program_frame();
+    expect(clean && first.valid(), "planes and clean output exist");
+    const auto direct_pixels = read_bgra(expected->native_resource, width, height);
+    const auto clean_pixels = read_bgra(clean->native_resource, width, height);
+    for (std::size_t i = 0; i < direct_pixels.size(); ++i)
+        expect(std::abs(int(direct_pixels[i]) - int(clean_pixels[i])) <= 1, "clean planes match direct layout and ink");
+    const auto retained = read_bgra(first.foreground->native_resource, width, height);
+    UnifiedStageRenderTimings timings;
+    request.diagnostics = &timings;
+    request.timing.frame_id = 2; request.project_time = 2.5; request.publish_clean_frame = false;
+    expect(layered.render(request) == UnifiedStageRenderResult::published, "audience-only update");
+    auto second = layered.program_frame();
+    expect(second.background.get() == first.background.get() && timings.video_cache_reused,
+        "repeated video reuses immutable background lease");
+    expect(second.foreground->native_resource != first.foreground->native_resource,
+        "reader-owned foreground is not overwritten");
+    expect(read_bgra(first.foreground->native_resource, width, height) == retained,
+        "retained foreground pixels survive later render");
+    expect(!preview.take_latest(), "disabled preview receives no clean frame");
+    first = {}; second = {}; clean = {};
+
+    std::vector<StageFrameLease> held_preview;
+    request.publish_clean_frame = true;
+    for (UINT i = 3; i < 6; ++i) {
+        request.timing.frame_id = i;
+        expect(layered.render(request) == UnifiedStageRenderResult::published, "fill preview pool");
+        auto frame = preview.take_latest(); expect(bool(frame), "bounded clean output");
+        held_preview.push_back(std::move(frame));
+    }
+    request.timing.frame_id = 6;
+    expect(layered.render(request) == UnifiedStageRenderResult::published
+        && layered.program_frame().timing.frame_id == 6 && !preview.take_latest(),
+        "full preview pool does not block audience production");
+    held_preview.clear();
+    request.timing.frame_id = 7;
+    expect(layered.render(request) == UnifiedStageRenderResult::published && preview.take_latest(),
+        "preview recovers after read leases retire");
+
+    request.timing = {2, 0, 0, 166667}; request.video_texture = nullptr;
+    request.video_width = request.video_height = 0; request.video_identity = {};
+    request.lyrics = nullptr; request.config = nullptr;
+    request.draw_lyrics = request.draw_song_title = false;
+    expect(layered.render(request) == UnifiedStageRenderResult::published, "empty next generation");
+    const auto idle = layered.program_frame();
+    const auto blank = read_bgra(idle.foreground->native_resource, width, height);
+    expect(std::all_of(blank.begin(), blank.end(), [](auto value) { return value == 0; }),
+        "no stale glyph in new empty program");
+    request.separate_program = false;
+    expect(layered.render(request) == UnifiedStageRenderResult::published
+        && !layered.program_frame().valid(), "single-preview direct path is retained");
+    layered.retire();
+    expect(read_bgra(idle.foreground->native_resource, width, height) == blank,
+        "retired plane remains valid until its reader releases it");
+
+    UnifiedStageRenderer bounded;
+    expect(bounded.configure({StageOutputRole::physical_display, width, height}, 2,
+        direct.native_d3d_device()), "bounded two-slot program pool");
+    request.separate_program = true; request.publish_clean_frame = false;
+    request.timing = {3, 1, 0, 166667};
+    expect(bounded.render(request) == UnifiedStageRenderResult::published, "first bounded frame");
+    auto held = bounded.program_frame();
+    request.timing.frame_id = 2;
+    expect(bounded.render(request) == UnifiedStageRenderResult::published, "second bounded frame");
+    request.timing.frame_id = 3;
+    expect(bounded.render(request) == UnifiedStageRenderResult::dropped_no_free_frame
+        && bounded.program_frame().timing.frame_id == 2, "busy program pool preserves last complete snapshot");
+    held = {};
+    expect(bounded.render(request) == UnifiedStageRenderResult::published, "program recovers without allocation growth");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -653,6 +744,7 @@ int wmain(int argc, wchar_t** argv) {
         "COM initialization");
     expect(SUCCEEDED(MFStartup(MF_VERSION)), "Media Foundation startup");
     validate_video_base_cache();
+    validate_separate_program();
     validate_title_cache_generation();
     validate_profile(1920, 1080);
     validate_profile(2560, 1440);
