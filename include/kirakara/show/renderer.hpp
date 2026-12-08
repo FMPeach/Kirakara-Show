@@ -32,6 +32,8 @@ struct RendererBackendInfo {
 struct NativeRenderTarget {
     RenderTargetKind kind{RenderTargetKind::none};
     void* handle{};
+    // Optional logical canvas for targets without finite dimensions (such as
+    // a D2D command list). Zero uses the native target's size.
     std::uint32_t width{};
     std::uint32_t height{};
     float dpi_scale{1.0F};

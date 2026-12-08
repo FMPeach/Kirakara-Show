@@ -170,11 +170,36 @@ struct CastClockTick {
 
 // Keep media pixels and program time frozen during load, but let the existing
 // output tick update independent HUD pixels (including the scrolling strip).
+static bool ensure_cast_bgra_program(CastSession& cast) {
+    if(cast.bgra_program.valid() || !cast.last_overlay_program || !cast.last_overlay_draw_program) return true;
+    const auto& program=*cast.last_overlay_program;
+    const auto& config=*program.config;
+    const auto canvas=cast.stage_renderer.compositor().canvas();
+    auto* target=cast.stage_renderer.compositor().current_frame().overlay_render_target;
+    if(!cast.bgra_program.begin(target)) return false;
+    if(cast.lyric_renderer.font_families()!=config.font_families)
+        cast.lyric_renderer.set_font_families(config.font_families);
+    if(!cast.bgra_title_generation_valid || cast.bgra_title_generation!=program.video_timeline_revision) {
+        cast.title_renderer.invalidate_block_cache();
+        cast.bgra_title_generation=program.video_timeline_revision;cast.bgra_title_generation_valid=true;
+    }
+    bool drawn=true;
+    if(cast.title_renderer_ready && kirakara::show::song_title_visible(cast.last_overlay_time,config.song_title))
+        drawn=cast.title_renderer.attach_native_target(target,canvas.width,canvas.height)
+            &&cast.title_renderer.render(config.song_title,cast.last_overlay_time,config.engine.fade_duration);
+    if(drawn && !program.document->lines.empty())
+        drawn=cast.lyric_renderer.attach_target({kirakara::show::RenderTargetKind::direct2d_render_target,
+            target,canvas.width,canvas.height}) &&cast.lyric_renderer.render_overlay(*program.document,
+                cast.last_overlay_lyric_time.value_or(cast.last_overlay_time),config.engine,config.style);
+    if(!drawn) {cast.bgra_program.cancel();return false;}
+    return cast.bgra_program.finish();
+}
+
+static bool has_cast_hud(const HostHudLayers& hud) {
+    return hud.card.visible || hud.announcement.visible || hud.action.visible;
+}
+
 static void refresh_cast_keepalive_hud(CastSession& cast) {
-    const auto state=cast.program.hud_state?cast.program.hud_state->load():nullptr;
-    const auto text=cast.program.announcement?cast.program.announcement->load():nullptr;
-    if ((!state || !state->options.announcement_enabled || !text || !text->visible)
-            && !cast.announcement_renderer.visible()) return;
     const auto snapshot = cast.program_snapshot.load(std::memory_order_acquire);
     if (!snapshot) return;
     const auto hud = render_cast_hud(cast, *snapshot);
@@ -187,6 +212,11 @@ static void refresh_cast_keepalive_hud(CastSession& cast) {
             }
         }
     } else {
+        if(has_cast_hud(hud) && !cast.bgra_program.valid()) {
+            if(!ensure_cast_bgra_program(cast)) return;
+            cast.hud_bgra_layer.set_program(cast.stage_renderer.compositor().background(),
+                cast.bgra_program.valid()?&cast.bgra_program:nullptr);
+        }
         bool changed{};
         if (cast.hud_bgra_layer.apply(cast.stage_renderer.compositor().current_frame().overlay_render_target,
                 hud, false, changed) && changed) cast.stage_renderer.finalize_frame();
@@ -1209,7 +1239,13 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             idle_ready = static_cast<bool>(host.cast.last_nv12_frame);
         } else {
             idle_ready = host.cast.stage_renderer.compose_idle_frame();
-            if (idle_ready) host.cast.stage_renderer.finalize_frame();
+            if (idle_ready) {
+                host.cast.hud_bgra_layer.set_program(host.cast.stage_renderer.compositor().background(),nullptr);
+                bool changed{};
+                idle_ready=host.cast.hud_bgra_layer.apply(
+                    host.cast.stage_renderer.compositor().current_frame().overlay_render_target,{},true,changed);
+                host.cast.stage_renderer.finalize_frame();
+            }
         }
         if (!idle_ready) {
             shutdown_cast_pipeline_resources(host.cast);
@@ -1751,6 +1787,7 @@ void render_cast_frame(CastSession& cast) {
         }
         const auto normalize_finished = CastPipelineDiagnostics::qpc_now();
         if (composed_video) {
+            host.cast.bgra_background_picture = decoded;
             const bool repeated = host.cast.last_decoded_identity_valid
                 && host.cast.last_decoded_generation == decoded->generation()
                 && host.cast.last_decoded_frame_id == decoded->frame_id();
@@ -1794,7 +1831,17 @@ void render_cast_frame(CastSession& cast) {
             stage_time, host.playback.config.song_title);
     const bool lyric_overlay_active = video_frame_on_time
         && !host.playback.document.lines.empty();
+    const auto hud=render_cast_hud(host.cast,*host.program);
+    const bool layered=has_cast_hud(hud);
     bool rendered_lyrics{};
+    if (composed_new_cast_frame) {
+        host.cast.bgra_program.reset();
+        if (!composed_video) host.cast.bgra_background_picture.reset();
+        host.cast.last_overlay_program=host.program;
+        host.cast.last_overlay_time=stage_time;
+        host.cast.last_overlay_lyric_time=lyric_time;
+        host.cast.last_overlay_draw_program=title_overlay_active || lyric_overlay_active;
+    }
     if (!holding_last_complete_cast_frame
             && (title_overlay_active || lyric_overlay_active)) {
         cast_renderer.invalidate_idle_frame();
@@ -1803,27 +1850,38 @@ void render_cast_frame(CastSession& cast) {
         auto& surface = compositor.overlay_surface();
         const auto frame = compositor.current_frame();
         if (frame.overlay_render_target) {
+            if (layered && !host.cast.bgra_program.begin(frame.overlay_render_target)) return;
+            if(host.cast.lyric_renderer.font_families()!=host.playback.config.font_families)
+                host.cast.lyric_renderer.set_font_families(host.playback.config.font_families);
+            if(!host.cast.bgra_title_generation_valid
+                    ||host.cast.bgra_title_generation!=host.program->video_timeline_revision) {
+                host.cast.title_renderer.invalidate_block_cache();
+                host.cast.bgra_title_generation=host.program->video_timeline_revision;
+                host.cast.bgra_title_generation_valid=true;
+            }
             // begin_frame() already cleared the previous program frame and
             // compose_*() populated its video/idle background.  Render the
             // title and lyrics over that existing frame; neither renderer may
             // clear the video underneath it.
             if (title_overlay_active
                     && host.cast.title_renderer.attach_native_target(
-                        frame.overlay_render_target)) {
+                        frame.overlay_render_target,layered?canvas.width:0,layered?canvas.height:0)) {
                 static_cast<void>(host.cast.title_renderer.render(
                     host.playback.config.song_title,
                     stage_time,
                     host.playback.config.engine.fade_duration));
             }
             if (lyric_overlay_active
-                    && host.cast.lyric_renderer.attach_native_target(
-                        frame.overlay_render_target)) {
+                    && host.cast.lyric_renderer.attach_target({
+                        kirakara::show::RenderTargetKind::direct2d_render_target,
+                        frame.overlay_render_target,layered?canvas.width:0,layered?canvas.height:0})) {
                 rendered_lyrics = host.cast.lyric_renderer.render_overlay(
                     host.playback.document,
                     lyric_time.value_or(stage_time),
                     host.playback.config.engine,
                     host.playback.config.style);
             }
+            if (layered && !host.cast.bgra_program.finish()) return;
         }
         host.cast.pipeline_diagnostics.record_duration(
             CastPipelineEvent::overlay_draw,
@@ -1835,8 +1893,16 @@ void render_cast_frame(CastSession& cast) {
                 | (lyric_overlay_active ? 2 : 0));
     }
     bool hud_changed{};
-    static_cast<void>(host.cast.hud_bgra_layer.apply(compositor.current_frame().overlay_render_target,
-        render_cast_hud(host.cast, *host.program), composed_new_cast_frame, hud_changed));
+    if(!composed_new_cast_frame && layered && !host.cast.bgra_program.valid()) {
+        if(!ensure_cast_bgra_program(host.cast)) return;
+        host.cast.hud_bgra_layer.set_program(compositor.background(),
+            host.cast.bgra_program.valid()?&host.cast.bgra_program:nullptr);
+    }
+    if (composed_new_cast_frame) host.cast.hud_bgra_layer.set_program(compositor.background(),
+        host.cast.bgra_program.valid()?&host.cast.bgra_program:nullptr);
+    if (!host.cast.hud_bgra_layer.apply(compositor.current_frame().overlay_render_target,
+        hud, composed_new_cast_frame, hud_changed)) return;
+    if(!layered) host.cast.bgra_program.reset();
     composed_new_cast_frame = composed_new_cast_frame || hud_changed;
     if (composed_new_cast_frame) {
         // CastStageRenderer defers intermediate D2D flushes. Submit the fully
@@ -1946,6 +2012,9 @@ CastVideoBufferSnapshot cast_buffer_snapshot(
 }
 
 void reset_cast_nv12_pipeline(CastSession& cast) noexcept {
+    cast.bgra_program.reset();
+    cast.bgra_background_picture.reset();
+    cast.bgra_title_generation_valid=false;
     cast.last_overlay_base.reset();
     cast.last_overlay_program.reset();
     cast.last_overlay_lyric_time.reset();

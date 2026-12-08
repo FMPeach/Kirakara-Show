@@ -437,6 +437,11 @@ struct CastOverlayRenderer::Impl {
             if (!clear_transparent(previous[i])
                     || (previous[i] != current[i] && !clear_transparent(current[i]))) return false;
         }
+        // Low audience UI is inserted before program text. Dirty dependency
+        // expansion above also redraws intersecting text on held frames.
+        for (const auto i : kHostHudBelowProgram) {
+            if (dirty[i + 1] && !hud_blitters[i].draw(surface.native_render_target(), tiles[i])) return false;
+        }
         if (title_active && dirty[0]) {
             if (!title_renderer->attach_native_target(
                     surface.native_render_target())
@@ -453,11 +458,7 @@ struct CastOverlayRenderer::Impl {
                 return false;
             }
         }
-        // A fading full-width announcement can briefly overlap an incoming
-        // card. Keep the same stacking order as the physical DComp output.
-        for (const auto i : {std::size_t{2}, std::size_t{0}, std::size_t{1}}) {
-            if (dirty[i + 1] && !hud_blitters[i].draw(surface.native_render_target(), tiles[i])) return false;
-        }
+        if (dirty[2] && !hud_blitters[1].draw(surface.native_render_target(), tiles[1])) return false;
         surface.flush_d2d();
 
         ++frame.content_version;

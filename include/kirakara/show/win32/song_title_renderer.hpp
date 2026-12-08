@@ -3,6 +3,7 @@
 #include "kirakara/show/song_title.hpp"
 
 #include <memory>
+#include <cstdint>
 
 namespace kirakara::show::win32 {
 
@@ -23,7 +24,8 @@ public:
     // Drops whole-block bitmaps whose layout belongs to the previous song.
     // Reusable glyph geometry and line metrics stay warm.
     void invalidate_block_cache() noexcept;
-    [[nodiscard]] bool attach_native_target(void* d2d_render_target);
+    [[nodiscard]] bool attach_native_target(void* d2d_render_target,
+        std::uint32_t canvas_width = 0, std::uint32_t canvas_height = 0);
     [[nodiscard]] bool render(const SongTitleConfig& config,
         Seconds project_time, Seconds lyric_fade_duration);
 

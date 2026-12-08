@@ -121,7 +121,8 @@ StageCompositor::StageCompositor(StageCompositor&& other) noexcept
       overlay_(std::move(other.overlay_)),
       active_surface_(&overlay_),
       source_bitmap_cache_(std::move(other.source_bitmap_cache_)),
-      defer_d2d_interop_flush_(other.defer_d2d_interop_flush_) {}
+      defer_d2d_interop_flush_(other.defer_d2d_interop_flush_),
+      background_(other.background_) { other.background_ = {}; }
 StageCompositor& StageCompositor::operator=(
         StageCompositor&& other) noexcept {
     if (this == &other) return *this;
@@ -131,12 +132,15 @@ StageCompositor& StageCompositor::operator=(
     active_surface_ = &overlay_;
     source_bitmap_cache_ = std::move(other.source_bitmap_cache_);
     defer_d2d_interop_flush_ = other.defer_d2d_interop_flush_;
+    background_ = other.background_;
+    other.background_ = {};
     return *this;
 }
 
 bool StageCompositor::configure(
         const StageCanvas& canvas, void* native_d3d11_device) {
     if (!valid_canvas(canvas)) return false;
+    background_ = {};
     if (!source_bitmap_cache_) {
         source_bitmap_cache_ = std::make_unique<SourceBitmapCache>();
     } else {
@@ -241,6 +245,7 @@ PixelRect StageCompositor::letterbox_rect(
 
 bool StageCompositor::clear_overlay(Color color) {
     if (!prepare_active_surface()) return false;
+    background_ = {.clear_color = color};
     auto& surface = *active_surface_;
     auto* target = static_cast<ID2D1DeviceContext*>(
         surface.native_render_target());
@@ -290,8 +295,14 @@ bool StageCompositor::composite_video_texture(
         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     const auto result = target->EndDraw();
     if (!defer_d2d_interop_flush_) target->Flush();
+    if (SUCCEEDED(result)) {
+        background_.texture = d3d11_texture_2d;
+        background_.destination = video_rect_;
+    }
     return SUCCEEDED(result);
 }
+
+StageBackground StageCompositor::background() const noexcept { return background_; }
 
 bool StageCompositor::upload_video_bgra(
     const void* pixels,
