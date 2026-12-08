@@ -117,7 +117,7 @@ Show 使用 UTF-8 KRL / LRC，支持逐字时间戳、行内注音、双注音�
 ## Todo
 
 - [ ] 增加 Skia 等跨平台渲染后端
-- [ ] 完成二维码与报幕 Overlay 的正式绘制
+- [x] 完成二维码与报幕 Overlay 的正式绘制
 - [ ] 补全 Windows 11 新版本和更多 Intel / AMD / NVIDIA 设备验证
 - [ ] 建立与 Kirakara Player 的自动画面对比测试
 
