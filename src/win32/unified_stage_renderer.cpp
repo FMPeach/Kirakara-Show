@@ -285,7 +285,10 @@ struct UnifiedStageRenderer::Impl {
 
     UnifiedStageRenderResult render_layered(const UnifiedStageRenderRequest& request) {
         if (!configure_plane_pool(background_pool)) return UnifiedStageRenderResult::render_failed;
-        auto foreground_write = pool.try_acquire();
+        auto foreground_write = [&] {
+            OptionalTiming timer(request.diagnostics?&request.diagnostics->pool_acquire_qpc:nullptr);
+            return pool.try_acquire();
+        }();
         if (!foreground_write) { ++dropped; return UnifiedStageRenderResult::dropped_no_free_frame; }
         const bool new_background = !layered_frame.valid()
             || layered_frame.timing.generation != request.timing.generation
@@ -297,13 +300,23 @@ struct UnifiedStageRenderer::Impl {
         if (new_background) {
             background_write.emplace(background_pool.try_acquire());
             if (!*background_write) { ++dropped; return UnifiedStageRenderResult::dropped_no_free_frame; }
-            OptionalTiming timer(request.diagnostics ? &request.diagnostics->video_composite_qpc : nullptr);
-            if (!compositor.begin_frame_on(video_base_surface, request.video_width, request.video_height,
-                    request.idle_color)
-                || (request.video_texture && !compositor.composite_video_texture(request.video_texture,
-                    request.video_width, request.video_height))) return UnifiedStageRenderResult::render_failed;
-            video_base_surface.flush_d2d();
+            {
+                OptionalTiming timer(request.diagnostics?&request.diagnostics->begin_clear_qpc:nullptr);
+                if(!compositor.begin_frame_on(video_base_surface,request.video_width,request.video_height,
+                        request.idle_color)) return UnifiedStageRenderResult::render_failed;
+            }
+            {
+                OptionalTiming timer(request.diagnostics?&request.diagnostics->video_composite_qpc:nullptr);
+                if(request.video_texture && !compositor.composite_video_texture(request.video_texture,
+                        request.video_width,request.video_height)) return UnifiedStageRenderResult::render_failed;
+            }
+            {
+                OptionalTiming timer(request.diagnostics?&request.diagnostics->d2d_flush_qpc:nullptr);
+                video_base_surface.flush_d2d();
+                if(request.diagnostics) ++request.diagnostics->d2d_flush_count;
+            }
             auto* background = dynamic_cast<D3D11StageFrameResource*>(background_write->resource());
+            OptionalTiming timer(request.diagnostics?&request.diagnostics->video_cache_copy_qpc:nullptr);
             if (!background || !background->surface().copy_from(video_base_surface))
                 return UnifiedStageRenderResult::render_failed;
         }
@@ -314,8 +327,16 @@ struct UnifiedStageRenderer::Impl {
         program_request.record_program = false;
         if (!paint_program(program_request, foreground->surface().native_render_target()))
             return UnifiedStageRenderResult::render_failed;
-        foreground->surface().flush_d2d();
-        if (request.flush_d3d_before_publish) foreground->surface().flush_d3d();
+        {
+            OptionalTiming timer(request.diagnostics?&request.diagnostics->d2d_flush_qpc:nullptr);
+            foreground->surface().flush_d2d();
+            if(request.diagnostics) ++request.diagnostics->d2d_flush_count;
+        }
+        if (request.flush_d3d_before_publish) {
+            OptionalTiming timer(request.diagnostics?&request.diagnostics->d3d_flush_qpc:nullptr);
+            foreground->surface().flush_d3d();
+            if(request.diagnostics) ++request.diagnostics->d3d_flush_count;
+        }
         UnifiedStageProgramFrame next;
         next.background = new_background ? background_write->publish(request.timing) : layered_frame.background;
         next.foreground = foreground_write.publish(request.timing);
@@ -528,6 +549,10 @@ void UnifiedStageRenderer::clear_program_drawing() noexcept {
 
 UnifiedStageProgramFrame UnifiedStageRenderer::program_frame() const noexcept {
     return impl_ ? impl_->layered_frame : UnifiedStageProgramFrame{};
+}
+
+bool UnifiedStageRenderer::publish_program_preview(bool flush_d3d) {
+    return impl_ && impl_->is_configured && impl_->publish_layered_preview(flush_d3d);
 }
 
 bool UnifiedStageRenderer::configure(const StageOutputProfile& profile,

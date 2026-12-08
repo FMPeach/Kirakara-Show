@@ -141,15 +141,19 @@ int main() {
                 std::cout<<"recovered";check(compare(expected,screen(window))<=2,"recovered pixels");
             }
             if(frame==7) {
-                D3D11TextureSurface wrong_device,new_background;
+                D3D11TextureSurface wrong_device,new_background,new_card;
                 check(wrong_device.resize(width,height)
-                    && new_background.resize_on_device(device,width,height),"failed-update fixtures");
+                    && new_background.resize_on_device(device,width,height)
+                    && new_card.resize_on_device(device,120,60),"failed-update fixtures");
                 fill(wrong_device,{1,0,0,1});fill(new_background,{1,0,0,1});
+                fill(new_card,{1,0,0,1});
                 auto invalid=program;invalid.timing.frame_id+=100;
                 invalid.background=lease(new_background,invalid.timing);
                 invalid.foreground=lease(wrong_device,invalid.timing);
-                auto wrong_hud=hud;wrong_hud.card.visible=!hud.card.visible;
+                auto wrong_hud=hud;wrong_hud.card.visible=true;
+                wrong_hud.card.texture=new_card.native_texture();++wrong_hud.card.revision;
                 check(!output.present_program(invalid,wrong_hud),"reject foreign foreground after earlier surface writes");
+                card=D3D11TextureSurface{};
                 check(output.last_timing().frame_id==program.timing.frame_id,"failed scene keeps accepted identity");
                 std::cout<<"uncommitted failure";check(compare(expected,screen(window))<=2,"partial scene never reaches screen");
                 check(output.present(hud),"restore every accepted surface before another HUD commit");

@@ -104,6 +104,8 @@ void release_stage_preview_publication(
 
 StageTextureDeliveryState stage_texture_delivery_state(ShowHost& host) {
     StageTextureDeliveryState result;
+    const auto accepted=has_physical_stage_output(host)?host.hud.physical_output.last_timing()
+        : kirakara::show::StageFrameTiming{};
     for (const auto& source : live_stage_texture_sources(host)) {
         std::lock_guard lock(source->mutex);
         if (!source->alive || !source->active
@@ -111,7 +113,11 @@ StageTextureDeliveryState stage_texture_delivery_state(ShowHost& host) {
                     && !source->visual_callback)) {
             continue;
         }
-        const bool pending = source->layered_publication_pending
+        const bool accepted_pending=accepted.duration_100ns>0 && (!source->publication_ready
+            || source->callback_notification_pending
+            || source->publication_timing.generation!=accepted.generation
+            || source->publication_timing.frame_id!=accepted.frame_id);
+        const bool pending = accepted_pending || source->layered_publication_pending
             || static_cast<bool>(source->mailbox.peek_latest());
         result.has_pending_frame = result.has_pending_frame || pending;
         const bool needs_delivery = !source->publication_ready
@@ -317,6 +323,23 @@ void notify_stage_texture_sources(
     const auto program=physical_stage_active ? host.hud.physical_output.program_frame()
         : kirakara::show::win32::UnifiedStageProgramFrame{};
     bool active_layered_preview{};
+    // A legacy flat Sink can temporarily fill its separate pool. Retry the
+    // accepted planes when space returns, including a final paused/idle frame.
+    bool retry_flat{};
+    if(program.valid()) for(const auto& source:sources) {
+        std::lock_guard lock(source->mutex);
+        if(!source->alive || !source->active || is_stage_visual_source(*source)) continue;
+        const auto pending=source->mailbox.peek_latest();
+        if((!source->publication_ready || source->callback_notification_pending
+                || source->publication_timing.generation!=program.timing.generation
+                || source->publication_timing.frame_id!=program.timing.frame_id)
+            && (!pending || pending->timing.generation!=program.timing.generation
+                || pending->timing.frame_id!=program.timing.frame_id)) retry_flat=true;
+    }
+    const auto candidate=host.native_stage.unified_stage_renderer.program_frame();
+    if(retry_flat && candidate.valid() && candidate.timing.generation==program.timing.generation
+            && candidate.timing.frame_id==program.timing.frame_id)
+        static_cast<void>(host.native_stage.unified_stage_renderer.publish_program_preview());
     // The controller Preview is currently a native DirectComposition Visual,
     // so let it follow every produced Stage frame. Keep the former cadence
     // gate commented in place for a quick rollback while this is evaluated.

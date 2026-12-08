@@ -14,10 +14,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cwchar>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -287,12 +289,45 @@ ProcessSnapshot process_snapshot() {
     };
 }
 
+struct MusicFixture {
+    std::wstring video,krl,vocal,inst;
+};
+std::vector<MusicFixture> music_fixtures(int argc,wchar_t** argv) {
+    constexpr std::wstring_view flag=L"--playlist-directory=";
+    std::filesystem::path directory;
+    for(int i=9;i<argc;++i) if(std::wstring_view(argv[i]).starts_with(flag))
+        directory=std::wstring_view(argv[i]).substr(flag.size());
+    if(directory.empty()) return {};
+    std::vector<std::filesystem::path> files;
+    for(const auto& entry:std::filesystem::directory_iterator(directory))
+        if(entry.is_regular_file()) files.push_back(entry.path());
+    std::sort(files.begin(),files.end());
+    const auto find=[&](const std::wstring& prefix,const wchar_t* extension) {
+        std::wstring found;
+        for(const auto& path:files) if(path.filename().wstring().starts_with(prefix)
+            && path.extension()==extension) found=path.wstring();
+        return found;
+    };
+    std::vector<MusicFixture> result;
+    for(const auto& path:files) {
+        const auto name=path.filename().wstring();const auto split=name.find(L"-video_video_v");
+        if(split==std::wstring::npos || path.extension()!=L".mp4") continue;
+        const auto prefix=name.substr(0,split);
+        MusicFixture item{path.wstring(),find(prefix+L"-krl_",L".krl"),
+            find(prefix+L"-vocal_",L".m4a"),find(prefix+L"-inst_",L".m4a")};
+        if(!item.krl.empty()&&!item.vocal.empty()&&!item.inst.empty()) result.push_back(std::move(item));
+    }
+    expect(result.size()>=2,"music soak needs at least two complete cache fixtures");
+    return result;
+}
+
 void run_stage_soak(ShowHostHandle host,
         ShowHostStageTextureSource texture_source,
         FrameCadenceTracker& cadence,
         std::chrono::seconds duration,
         bool physical_output,
-        bool allow_transient_stage_fps) {
+        bool allow_transient_stage_fps,
+        const std::vector<MusicFixture>& music) {
     if (duration.count() <= 0) return;
 
     ShowHostStageFrameStats started_stats{};
@@ -340,6 +375,8 @@ void run_stage_soak(ShowHostHandle host,
     double latest_produced_fps{};
     double latest_presented_fps{};
     std::uint64_t replay_count{};
+    std::size_t music_index{};
+    bool next_prepared{};
 
     std::cout << "Unified Stage soak started for " << duration.count()
               << " seconds" << (physical_output ? " with physical output"
@@ -363,7 +400,21 @@ void run_stage_soak(ShowHostHandle host,
 
         const auto media_duration = show_host_get_duration(host);
         const auto position = show_host_get_position(host);
-        if (media_duration > 1.0 && position >= media_duration - 0.5) {
+        if(!music.empty() && !next_prepared && media_duration>1
+                && media_duration-position<10) {
+            const auto& next=music[(music_index+1)%music.size()];
+            expect(show_host_prepare_next(host,next.video.c_str(),next.krl.c_str(),next.vocal.c_str(),
+                next.inst.c_str(),SHOW_CLOCK_AUDIO_MASTER),"prepare cached next music fixture");
+            next_prepared=true;
+        }
+        if(!music.empty() && media_duration>1 && (show_host_get_state(host)==SHOW_STATE_STOPPED
+                || position>=media_duration-.02)) {
+            music_index=(music_index+1)%music.size();const auto& next=music[music_index];
+            expect(show_host_load_with_options(host,next.video.c_str(),next.krl.c_str(),next.vocal.c_str(),
+                next.inst.c_str(),SHOW_CLOCK_AUDIO_MASTER,SHOW_TRANSITION_SEAMLESS),"advance cached music fixture");
+            show_host_play(host);next_prepared=false;++replay_count;
+            std::wcout<<L"MUSIC_NEXT "<<std::filesystem::path(next.video).filename().wstring()<<std::endl;
+        } else if (music.empty() && media_duration > 1.0 && position >= media_duration - 0.5) {
             show_host_seek(host, 0.0);
             show_host_play(host);
             ++replay_count;
@@ -570,8 +621,9 @@ int wmain(int argc, wchar_t** argv) {
         "video2 krl2 vocal2 inst2 [--soak-seconds=N] "
         "[--allow-transient-stage-fps] [--texture-only] "
         "[--force-primary-stage] [--exercise-adaptive-preview] "
-        "[--stage-diagnostics] [--announcement] [--hud] [--offscreen-stage]");
+        "[--stage-diagnostics] [--announcement] [--hud] [--offscreen-stage] [--playlist-directory=PATH]");
     const auto soak_duration = parse_soak_duration(argc, argv);
+    const auto music=music_fixtures(argc,argv);
     // Test-thread request only: keep unattended power changes out of the
     // measurement, including the post-soak lifecycle checks.
     TestDisplayHold display_hold(soak_duration.count()>0);
@@ -603,6 +655,7 @@ int wmain(int argc, wchar_t** argv) {
         : force_primary_stage ? monitors.primary : monitors.secondary;
     auto host = show_host_create();
     expect(host != nullptr, "ShowHost should be created");
+    if(!music.empty()) show_host_set_volume(host,72);
     milestone("host created");
     if(test_hud) {
         const auto initialized=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -656,6 +709,8 @@ int wmain(int argc, wchar_t** argv) {
         "cold first song should load");
     milestone("first song loaded");
     show_host_play(host);
+    if(test_hud) expect(show_host_notify_playback_action(host,SHOW_HOST_HUD_ACTION_PLAY,2),
+        "music starts with a transient play indicator");
     pump_for(4500ms);
     milestone("first song playback sampled");
     expect(show_host_get_state(host) == SHOW_STATE_PLAYING,
@@ -846,7 +901,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     run_stage_soak(host, texture_source, texture_cadence,
-        soak_duration, exercise_physical_stage, allow_transient_stage_fps);
+        soak_duration, exercise_physical_stage, allow_transient_stage_fps,music);
     milestone("soak completed");
 
     const auto before_pause = show_host_get_position(host);

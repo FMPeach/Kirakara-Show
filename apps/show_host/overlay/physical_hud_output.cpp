@@ -36,6 +36,7 @@ struct PhysicalHudOutput::Impl {
     std::array<Layer, 5> layers;
     UnifiedStageProgramFrame program;
     HostHudLayers hud;
+    std::array<ComPtr<ID3D11Texture2D>,3> accepted_hud_sources;
     std::uint32_t width{}, height{}, canvas_width{}, canvas_height{};
     std::uint64_t submitted{}, submitted_program{}, revision{};
     bool force_upload{}, transform_dirty{};
@@ -52,7 +53,7 @@ struct PhysicalHudOutput::Impl {
             target->SetRoot(nullptr);
             if (composition) composition->Commit();
         }
-        program = {}; hud = {}; layers = {};
+        program = {}; hud = {}; accepted_hud_sources = {}; layers = {};
         root.Reset(); target.Reset(); composition.Reset();
         context.Reset(); device.Reset();
         window = nullptr; width = height = canvas_width = canvas_height = 0;
@@ -203,6 +204,12 @@ struct PhysicalHudOutput::Impl {
         }
         if (dirty && !check(composition->Commit())) return false;
         // Only complete commits update accepted identity and read leases.
+        const std::array accepted_frames{next_hud.card,next_hud.action,next_hud.announcement};
+        for(std::size_t i=0;i<accepted_frames.size();++i) {
+            auto* texture=accepted_frames[i].visible
+                ? static_cast<ID3D11Texture2D*>(accepted_frames[i].texture):nullptr;
+            if(accepted_hud_sources[i].Get()!=texture) accepted_hud_sources[i]=texture;
+        }
         program = candidate; hud = next_hud; submitted += uploads;
         submitted_program+=program_uploads;
         force_upload = transform_dirty = false;
@@ -223,6 +230,9 @@ struct PhysicalHudOutput::Impl {
         auto retained_device = device;
         const auto retained_program = program;
         const auto retained_hud = hud;
+        // Tentative layer metadata may already refer to newer tiles. Pin the
+        // accepted tiles independently until recovery has copied them again.
+        const auto retained_hud_sources=accepted_hud_sources;
         shutdown();
         return initialize(hwnd, retained_device.Get()) && present(retained_program, retained_hud);
     }

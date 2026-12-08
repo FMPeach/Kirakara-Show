@@ -249,7 +249,6 @@ if(WIN32)
         PUBLIC Kirakara::ShowWin32 PRIVATE d3d11 windowscodecs ole32 uuid)
 
     add_library(kirakara_show_host_hud STATIC
-        apps/show_host/overlay/host_hud_program_layers.cpp
         apps/show_host/overlay/host_announcement_renderer.cpp
         apps/show_host/overlay/physical_hud_output.cpp
         apps/show_host/overlay/host_hud_action_renderer.cpp
@@ -353,7 +352,8 @@ if(WIN32)
                 -static -static-libgcc -static-libstdc++)
         endif()
 
-        add_executable(kirakara_show_hud_program_layers_tests tests/host_hud_program_layers_tests.cpp)
+        add_executable(kirakara_show_hud_program_layers_tests tests/host_hud_program_layers_tests.cpp
+            tests/support/legacy_native_hud_program_layers.cpp)
         target_compile_definitions(kirakara_show_hud_program_layers_tests PRIVATE NOMINMAX)
         target_link_libraries(kirakara_show_hud_program_layers_tests PRIVATE kirakara_show_host_hud d3d11 dxgi ole32 windowscodecs uuid)
         if(MINGW)
@@ -362,7 +362,9 @@ if(WIN32)
         add_test(NAME kirakara_show_hud_program_layers_tests COMMAND kirakara_show_hud_program_layers_tests)
 
         # Opt-in GPU timestamp/60Hz performance diagnostic, excluded from CTest.
-        add_executable(kirakara_show_overlay_layer_benchmark EXCLUDE_FROM_ALL tests/overlay_layer_benchmark.cpp)
+        add_executable(kirakara_show_overlay_layer_benchmark EXCLUDE_FROM_ALL tests/overlay_layer_benchmark.cpp
+            tests/support/legacy_native_hud_program_layers.cpp
+            apps/show_host/stage/native_stage_preview_compositor.cpp)
         target_compile_definitions(kirakara_show_overlay_layer_benchmark PRIVATE NOMINMAX)
         target_link_libraries(kirakara_show_overlay_layer_benchmark PRIVATE kirakara_show_host_hud d3d11 dxgi ole32 windowscodecs uuid psapi)
         if(MINGW)

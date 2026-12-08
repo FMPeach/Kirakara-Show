@@ -1,12 +1,12 @@
 #pragma once
-#include "host_hud_renderer.h"
+#include "../../apps/show_host/overlay/host_hud_renderer.h"
 #include "kirakara/show/win32/unified_stage_renderer.hpp"
 
-// Audience-only regional patches; never writes the immutable preview frame.
-class HostHudProgramLayers {
+// Test-only reference of the previous Native regional composition path.
+class LegacyNativeHudProgramLayers {
 public:
-    HostHudProgramLayers();
-    ~HostHudProgramLayers();
+    LegacyNativeHudProgramLayers();
+    ~LegacyNativeHudProgramLayers();
     bool apply(const kirakara::show::win32::UnifiedStageProgramDrawing& program,
         HostHudLayers& layers);
     void reset();

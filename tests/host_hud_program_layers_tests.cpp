@@ -1,4 +1,4 @@
-#include "../apps/show_host/overlay/host_hud_program_layers.h"
+#include "support/legacy_native_hud_program_layers.h"
 #include "../apps/show_host/overlay/host_hud_blitter.h"
 #include "kirakara/show/lrc_parser.hpp"
 #include "kirakara/show/win32/lyric_renderer.hpp"
@@ -64,7 +64,7 @@ void run_external() {
         const auto qr=make_hud_test_image();HostHudRenderer card_renderer;
         HostHudActionRenderer actions;HostAnnouncementRenderer ticker;
         HostAnnouncementText text{1,true,L"欢迎使用 Kirakara！　·　当前播放：多行歌词示例　·　下一首：待播歌曲"};
-        HostHudProgramLayers regions;HostHudBlitter strip,card,action;
+        LegacyNativeHudProgramLayers regions;HostHudBlitter strip,card,action;
         std::size_t affected_pixels{},saved{};
         for(std::size_t i=0;i<project.document.lines.size();i+=std::max<std::size_t>(1,project.document.lines.size()/16)) {
             const auto time=project.document.lines[i].start_time+.1;
@@ -151,7 +151,7 @@ void run() {
     raw.announcement={blue.native_texture(),0,0,640,90,1,true,.5F};
     raw.card={red.native_texture(),240,10,390,300,1,true,.7F};
     raw.action={green.native_texture(),280,80,190,130,1,true,.8F};
-    HostHudProgramLayers regions;
+    LegacyNativeHudProgramLayers regions;
     StageFrameLease frame;
     Seconds time=10.5;
     std::vector<std::uint8_t> clean;

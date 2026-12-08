@@ -1,5 +1,5 @@
-#include "host_hud_program_layers.h"
-#include "host_hud_blitter.h"
+#include "legacy_native_hud_program_layers.h"
+#include "../../apps/show_host/overlay/host_hud_blitter.h"
 
 using namespace kirakara::show::win32;
 namespace {
@@ -8,7 +8,7 @@ bool overlaps(const HostHudFrame& a,const HostHudFrame& b) {
         && a.y<b.y+b.height && b.y<a.y+a.height;
 }
 }
-struct HostHudProgramLayers::Impl {
+struct LegacyNativeHudProgramLayers::Impl {
     struct Tile {
         ProgramRegion region;
         std::array<HostHudBlitter,2> blitters;
@@ -21,11 +21,11 @@ struct HostHudProgramLayers::Impl {
     const void* domain{};
     std::uint64_t compositions{};
 };
-HostHudProgramLayers::HostHudProgramLayers() : impl_(std::make_unique<Impl>()) {}
-HostHudProgramLayers::~HostHudProgramLayers() = default;
-void HostHudProgramLayers::reset() { impl_=std::make_unique<Impl>(); }
-std::uint64_t HostHudProgramLayers::compositions() const noexcept { return impl_->compositions; }
-bool HostHudProgramLayers::apply(const UnifiedStageProgramDrawing& program,HostHudLayers& layers) {
+LegacyNativeHudProgramLayers::LegacyNativeHudProgramLayers() : impl_(std::make_unique<Impl>()) {}
+LegacyNativeHudProgramLayers::~LegacyNativeHudProgramLayers() = default;
+void LegacyNativeHudProgramLayers::reset() { impl_=std::make_unique<Impl>(); }
+std::uint64_t LegacyNativeHudProgramLayers::compositions() const noexcept { return impl_->compositions; }
+bool LegacyNativeHudProgramLayers::apply(const UnifiedStageProgramDrawing& program,HostHudLayers& layers) {
     if (!program.valid()) return false;
     const auto domain=program.resource_domain->resource_domain_identity();
     if(impl_->domain!=domain) { reset(); impl_->domain=domain; }

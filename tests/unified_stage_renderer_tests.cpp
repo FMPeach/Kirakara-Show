@@ -646,8 +646,7 @@ void validate_profile(std::uint32_t width, std::uint32_t height) {
     expect(renderer.dropped_frames() == 0, "no pool drops");
 }
 
-void validate_separate_program() {
-    constexpr UINT width = 640, height = 360;
+void validate_separate_program(UINT width, UINT height) {
     const auto project = parse_project_text("[00:00.00]alpha beta gamma\n[00:10.00]second line\n[00:20.00]third line");
     UnifiedStageRenderer direct, layered;
     expect(direct.configure({StageOutputRole::physical_display, width, height}), "direct baseline");
@@ -701,6 +700,12 @@ void validate_separate_program() {
         && layered.program_frame().timing.frame_id == 6 && !preview.take_latest(),
         "full preview pool does not block audience production");
     held_preview.clear();
+    const auto produced_before_retry=layered.rendered_frames();
+    expect(layered.publish_program_preview(),"retry the final clean preview after releasing full pool");
+    const auto retried_preview=preview.take_latest();
+    expect(retried_preview && retried_preview->timing.frame_id==6
+        && layered.rendered_frames()==produced_before_retry,
+        "final static preview retries without repainting the accepted program");
     request.timing.frame_id = 7;
     expect(layered.render(request) == UnifiedStageRenderResult::published && preview.take_latest(),
         "preview recovers after read leases retire");
@@ -744,7 +749,9 @@ int wmain(int argc, wchar_t** argv) {
         "COM initialization");
     expect(SUCCEEDED(MFStartup(MF_VERSION)), "Media Foundation startup");
     validate_video_base_cache();
-    validate_separate_program();
+    validate_separate_program(640, 360);
+    validate_separate_program(1920, 1080);
+    validate_separate_program(3840, 2160);
     validate_title_cache_generation();
     validate_profile(1920, 1080);
     validate_profile(2560, 1440);

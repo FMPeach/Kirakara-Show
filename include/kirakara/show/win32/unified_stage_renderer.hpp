@@ -130,6 +130,8 @@ public:
     void clear_program_drawing() noexcept;
     // Read leases pin both planes; they never expose a writable presentation buffer.
     [[nodiscard]] UnifiedStageProgramFrame program_frame() const noexcept;
+    // Retry only the flat Sink after its pool was full, without repainting ink.
+    [[nodiscard]] bool publish_program_preview(bool flush_d3d = false);
 
     [[nodiscard]] std::uint64_t rendered_frames() const noexcept;
     [[nodiscard]] std::uint64_t dropped_frames() const noexcept;

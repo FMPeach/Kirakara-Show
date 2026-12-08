@@ -511,14 +511,16 @@ void run_cast_soak(
 int wmain(int argc, wchar_t** argv) {
     expect(argc >= 9,
         "usage: smoke video1 krl1 vocal1 inst1 video2 krl2 vocal2 inst2 "
-        "[--soak-seconds=N] [--hud]");
+        "[--soak-seconds=N] [--hud] [--receiver-soak-only]");
     const auto soak_duration = parse_soak_duration(argc, argv);
     auto host = show_host_create();
     expect(host != nullptr, "create ShowHost");
     bool test_hud{};
     bool test_announcement{};
+    bool receiver_soak_only{};
     for (int i = 9; i < argc; ++i) if (std::wstring_view(argv[i]) == L"--hud") test_hud = true;
     for (int i = 9; i < argc; ++i) if (std::wstring_view(argv[i]) == L"--announcement") test_announcement = true;
+    for (int i = 9; i < argc; ++i) if (std::wstring_view(argv[i]) == L"--receiver-soak-only") receiver_soak_only = true;
     const ShowHostHudQueueItem upcoming[]{{L"下一首", L"歌手"}, {L"Second song", L"Artist"},
         {L"第三首", L"歌手"}, {L"四首待播歌曲", L"歌手"}};
     ShowHostAudienceHudState hud{sizeof(hud), 1, SHOW_HOST_HUD_QR_ENABLED | SHOW_HOST_HUD_QUEUE_ENABLED,
@@ -612,6 +614,23 @@ int wmain(int argc, wchar_t** argv) {
     auto first_playing = client.counts();
     expect_progress(before_first_load, first_playing,
         "cold first-song playback");
+
+    // A real DLNA renderer can stay attached while this mode exercises steady
+    // output and replay. The default mode below still runs all rapid-switch,
+    // pause/resume and reconnect assertions with their original thresholds.
+    if (receiver_soak_only) {
+        expect(soak_duration.count() > 0, "receiver soak needs a positive duration");
+        run_cast_soak(host, client, capability, soak_duration);
+        client.stop();
+        const auto delta = client.max_nearest_av_pts_delta();
+        std::cout << "Receiver soak max A/V delta: " << double(delta) / 90.0
+                  << " ms" << std::endl;
+        expect(delta <= 4500, "receiver soak H264/AAC PTS delta exceeds 50 ms");
+        show_host_stop_cast_stream(host);
+        show_host_destroy(host);
+        std::cout << "Unified ShowHost Cast receiver soak passed" << std::endl;
+        return EXIT_SUCCESS;
+    }
 
     // Intentionally do not call prepare_next: this covers the unprepared song
     // transition that previously left receivers loading forever.

@@ -4,7 +4,6 @@
 #include "physical_hud_output.h"
 #include "host_hud_controller.h"
 #include "host_announcement_renderer.h"
-#include "host_hud_program_layers.h"
 #include "../show_host_api.h"
 #include <atomic>
 
@@ -22,8 +21,6 @@ struct HostHudRuntime {
     HostHudActionRenderer action_renderer;
     HostAnnouncementRenderer announcement_renderer;
     PhysicalHudOutput physical_output;
-    HostHudProgramLayers program_layers;
-    bool program_drawing_requested{};
     HostHudController controller;
     std::atomic<std::uint64_t> program_instance{}, discontinuity_revision{};
     std::atomic<bool> refresh_pending{};

@@ -84,6 +84,23 @@ Remove-Item Env:KIRAKARA_NATIVE_STAGE_DIAGNOSTICS
 - GPU 频率、温度与是否处于电池模式；
 - 是否同时打开 Flutter 预览或实体第二屏。
 
+## 检查实体 Stage 图层
+
+需要对照窗口最终画面时，可以单独构建并运行：
+
+```powershell
+cmake --build build --target kirakara_show_native_scene_window_tests
+.\build\kirakara_show_native_scene_window_tests.exe
+```
+
+测试会短暂显示一个小窗口，检查五层遮挡、透明度、缩放和失败后的画面恢复。像素读回只存在于测试入口。
+可用 `KIRAKARA_LAYER_TEST_GPU=Intel` 或 `NVIDIA` 选择本机适配器；指定设备不存在时测试会失败。
+
+`kirakara_show_overlay_layer_benchmark` 提供旧局部合成与新图层输出的交错对照。
+通过 `KIRAKARA_LAYER_TEST_KRL` 指定素材，`KIRAKARA_LAYER_TEST_TIME` 指定覆盖浮窗的时刻；
+`KIRAKARA_LAYER_BENCH_OUTPUT` 可选 `physical`、`both`、`preview`。
+CPU 提交耗时、GPU 时间戳区间和整卡功耗应分别看待；运行对照时保持输出条件一致，并避免并行媒体测试。
+
 ## 排查 Cast
 
 一般问题先使用 `show_host_get_cast_pipeline_stats()` 查看累计统计。需要定位短暂卡顿时，可以在
