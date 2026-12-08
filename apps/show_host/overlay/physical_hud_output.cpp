@@ -241,6 +241,7 @@ bool PhysicalHudOutput::resize(std::uint32_t w, std::uint32_t h) { return impl_-
 bool PhysicalHudOutput::recover_output() { return impl_->recover(); }
 std::uint64_t PhysicalHudOutput::output_revision() const noexcept { return impl_->revision; }
 kirakara::show::StageFrameTiming PhysicalHudOutput::last_timing() const noexcept { return impl_->program.timing; }
+UnifiedStageProgramFrame PhysicalHudOutput::program_frame() const noexcept { return impl_->program; }
 void PhysicalHudOutput::shutdown() noexcept { impl_->shutdown(); }
 bool PhysicalHudOutput::initialized() const noexcept { return impl_->target != nullptr; }
 std::uint64_t PhysicalHudOutput::submissions() const noexcept { return impl_->submitted; }

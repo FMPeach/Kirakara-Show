@@ -12,6 +12,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <string_view>
 
 using namespace std::chrono_literals;
 
@@ -355,8 +356,14 @@ ShowHostStageVisualStats read_stats(
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    expect(argc == 5 || argc == 6,
-        "usage: stage-visual-smoke video krl vocal accompaniment [idle-image]");
+    expect(argc >= 5 && argc <= 7,
+        "usage: stage-visual-smoke video krl vocal accompaniment [idle-image] [--offscreen-stage]");
+    bool physical{};
+    const wchar_t* idle_image{};
+    for(int i=5;i<argc;++i) {
+        if(std::wstring_view(argv[i])==L"--offscreen-stage") physical=true;
+        else idle_image=argv[i];
+    }
 
     ShowHostStageVisualApi api{};
     api.struct_size = sizeof(api);
@@ -376,9 +383,13 @@ int wmain(int argc, wchar_t** argv) {
     expect(show_host_set_stage_d3d_device(
             host, reinterpret_cast<std::uintptr_t>(producer_device)),
         "select producer D3D11 device");
-    if (argc == 6) {
-        expect(show_host_set_idle_background_image(host, argv[5]),
+    if (idle_image) {
+        expect(show_host_set_idle_background_image(host, idle_image),
             "configure App-owned idle image");
+    }
+    if(physical) {
+        show_host_set_stage_window_rect(host,-20000,-20000,1920,1080);
+        show_host_set_stage_visible(host,true);
     }
 
     ShowHostStageVisualSource source{};
@@ -429,6 +440,9 @@ int wmain(int argc, wchar_t** argv) {
     expect(stage_during_hold.produced_frames
             > stage_before_hold.produced_frames + 10,
         "consumer stall must not backpressure Stage frame production");
+    if(physical) expect(stage_during_hold.presented_frames
+            > stage_before_hold.presented_frames+10,
+        "busy preview must not stall physical scene commits");
     expect(during_hold.producer_busy_drops
             > before_hold.producer_busy_drops,
         "busy consumer drops preview frames without waiting");
@@ -438,6 +452,21 @@ int wmain(int argc, wchar_t** argv) {
             return consumer.acquired_frames() > acquired_before_recovery;
         }, 2s),
         "Stage Visual delivery recovers after consumer stall");
+
+    consumer.hold_next_frame();
+    expect(consumer.wait_until_holding(2s),"hold preview before pause");
+    show_host_pause(host);
+    expect(pump_until([&]{return show_host_get_state(host)==SHOW_STATE_PAUSED;},2s),"pause while preview busy");
+    pump_for(150ms);
+    const auto callbacks_before_paused_recovery=consumer.callbacks();
+    consumer.release_held_frame();
+    expect(pump_until([&]{return consumer.callbacks()>callbacks_before_paused_recovery;},2s),
+        "final paused frame survives busy preview");
+    pump_for(80ms);
+    const auto paused_callbacks=consumer.callbacks();
+    pump_for(120ms);
+    expect(consumer.callbacks()==paused_callbacks,"paused delivery creates no publication pump");
+    show_host_play(host);
 
     const auto generation_before_device_change =
         consumer.resource_generation();

@@ -99,6 +99,7 @@ void release_stage_preview_publication(
     source.publication_profile = {};
     source.publication_timing = {};
     source.publication_ready = false;
+    source.layered_publication_pending = false;
 }
 
 StageTextureDeliveryState stage_texture_delivery_state(ShowHost& host) {
@@ -110,7 +111,8 @@ StageTextureDeliveryState stage_texture_delivery_state(ShowHost& host) {
                     && !source->visual_callback)) {
             continue;
         }
-        const bool pending = static_cast<bool>(source->mailbox.peek_latest());
+        const bool pending = source->layered_publication_pending
+            || static_cast<bool>(source->mailbox.peek_latest());
         result.has_pending_frame = result.has_pending_frame || pending;
         const bool needs_delivery = !source->publication_ready
             || source->callback_notification_pending;
@@ -130,7 +132,9 @@ void release_stage_preview_publication_resources(
 bool publish_stage_texture_frame(
         StageTextureSourceState& source,
         const kirakara::show::StageFrame& frame,
-        NativeStagePipelineDiagnostics& diagnostics) {
+        NativeStagePipelineDiagnostics& diagnostics,
+        const kirakara::show::win32::UnifiedStageProgramFrame* program=nullptr,
+        NativeStagePreviewCompositor* compositor=nullptr) {
     auto* input = static_cast<ID3D11Texture2D*>(frame.native_resource);
     if (!input || frame.shared_handle == 0 || !frame.profile.valid()) {
         return false;
@@ -247,15 +251,24 @@ bool publish_stage_texture_frame(
             source.visual_last_hresult = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
             return false;
         }
-        if (FAILED(acquire_result)) {
-            source.visual_last_hresult = acquire_result;
+        if (acquire_result != S_OK) {
+            source.visual_last_hresult = FAILED(acquire_result) ? acquire_result : E_FAIL;
             return false;
         }
 
         {
             NativeStagePipelineDurationScope timing(
                 diagnostics, NativeStagePipelineEvent::preview_copy);
-            context->CopyResource(source.publication_texture.Get(), input);
+            if(program) {
+                if(!compositor || !compositor->compose(*program,source.publication_texture.Get())) {
+                    // A partial preview is never transferred to the consumer.
+                    source.publication_keyed_mutex->ReleaseSync(kStageVisualProducerAcquireKey);
+                    source.visual_last_hresult=compositor?compositor->last_error():E_POINTER;
+                    return false;
+                }
+            } else {
+                context->CopyResource(source.publication_texture.Get(), input);
+            }
         }
         // ReleaseSync transfers ownership only after prior commands touching
         // the shared surface are submitted/resolved by the D3D runtime. This
@@ -297,8 +310,13 @@ bool publish_stage_texture_frame(
 void notify_stage_texture_sources(
         ShowHost& host, bool physical_stage_active) {
     const auto sources = live_stage_texture_sources(host);
-    if (sources.empty()) return;
-    static_cast<void>(physical_stage_active);
+    if (sources.empty()) {
+        if(host.native_stage.preview_compositor.compositions()) host.native_stage.preview_compositor.reset();
+        return;
+    }
+    const auto program=physical_stage_active ? host.hud.physical_output.program_frame()
+        : kirakara::show::win32::UnifiedStageProgramFrame{};
+    bool active_layered_preview{};
     // The controller Preview is currently a native DirectComposition Visual,
     // so let it follow every produced Stage frame. Keep the former cadence
     // gate commented in place for a quick rollback while this is evaluated.
@@ -332,16 +350,31 @@ void notify_stage_texture_sources(
             // shared texture can accept it. A busy keyed mutex must not lose
             // the final static frame after stop/pause.
             auto frame = source->mailbox.peek_latest();
+            const bool layered=is_stage_visual_source(*source) && program.valid();
+            active_layered_preview|=layered;
+            if(layered) {
+                const auto& timing=program.timing;
+                source->layered_publication_pending=source->callback_notification_pending
+                    || !source->publication_ready
+                    || source->publication_timing.generation!=timing.generation
+                    || source->publication_timing.frame_id!=timing.frame_id;
+                if(!source->layered_publication_pending) continue;
+                frame=program.foreground;
+            } else {
+                source->layered_publication_pending=false;
+            }
             if (!frame) {
                 source->publication_cadence.reset();
                 continue;
             }
             if (!publish_stage_texture_frame(*source, *frame.get(),
-                    host.native_stage.pipeline_diagnostics)) {
+                    host.native_stage.pipeline_diagnostics,
+                    layered?&program:nullptr,layered?&host.native_stage.preview_compositor:nullptr)) {
                 source->publication_cadence.reset();
                 continue;
             }
             static_cast<void>(source->mailbox.take_latest());
+            source->layered_publication_pending=false;
             callback = source->callback;
             visual_callback = source->visual_callback;
             context = source->callback_context;
@@ -404,6 +437,8 @@ void notify_stage_texture_sources(
                 NativeStagePipelineCounter::preview_callbacks);
         }
     }
+    if(!active_layered_preview && host.native_stage.preview_compositor.compositions())
+        host.native_stage.preview_compositor.reset();
 }
 
 void invalidate_stage_texture_sources(ShowHost& host) {
@@ -536,6 +571,7 @@ void release_unified_native_stage_frames(ShowHost& host) {
     // The physical scene keeps its last accepted read leases until a complete
     // replacement is committed, including renderer/profile replacement.
     host.native_stage.native_presentation_holds_frame = false;
+    host.native_stage.preview_compositor.reset();
     host.native_stage.native_last_stage_frame = {};
     host.native_stage.native_stage_mailbox = {};
     host.native_stage.native_stage_generation_valid = false;
@@ -1149,7 +1185,7 @@ bool publish_unified_native_stage_frame(
             .lyric_project_time = lyric_time,
             .record_program = false,
             .separate_program = has_physical_stage_output(host),
-            .publish_clean_frame = has_active_stage_texture_source(host),
+            .publish_clean_frame = has_active_external_texture_source(host),
         });
     record_stage_render_timings(
         host.native_stage.pipeline_diagnostics, render_timings);

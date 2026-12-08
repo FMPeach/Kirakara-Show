@@ -1,5 +1,6 @@
 #include "overlay_test_fixture.h"
 #include "../apps/show_host/overlay/host_hud_blitter.h"
+#include "../apps/show_host/stage/native_stage_preview_compositor.h"
 #include "kirakara/show/win32/lyric_renderer.hpp"
 #include "kirakara/show/win32/song_title_renderer.hpp"
 #include "kirakara/show/win32/unified_stage_renderer.hpp"
@@ -143,6 +144,7 @@ void pixels(const ProjectParseResult& project, ID3D11Device* selected) {
     ComPtr<ID3D11DeviceContext> context; device->GetImmediateContext(&context);
     std::uint64_t frame_id{};
     int maximum_error{};
+    NativeStagePreviewCompositor preview_compositor;
     for (const auto time : {1.0, 5.0, 15.0, 119.92, 127.13, 134.68}) {
         fill(reference, {.12F, .18F, .24F, 1}); paint(reference, time);
         fill(foreground, {0, 0, 0, 0}); paint(foreground, time);
@@ -169,7 +171,18 @@ void pixels(const ProjectParseResult& project, ID3D11Device* selected) {
         for (std::size_t i=0;i<baseline.size();++i)
             check(std::abs(int(baseline[i])-int(produced[i]))<=1,
                 "production scene and clean preview preserve real layout and ink");
+        const auto composed=preview_compositor.compose(layered.program_frame(),actual.native_texture());
+        if(!composed) std::cerr<<"preview compositor HRESULT=0x"<<std::hex
+            <<UINT(preview_compositor.last_error())<<std::dec<<'\n';
+        check(composed,"compose directly into preview publication target");
+        std::vector<std::uint8_t> direct_preview(baseline.size());
+        check(actual.read_bgra8_into(direct_preview.data()),"direct preview readback");
+        for(std::size_t i=0;i<baseline.size();++i)
+            check(std::abs(int(baseline[i])-int(direct_preview[i]))<=1,
+                "direct publication keeps layout, ink and alpha");
     }
+    check(preview_compositor.compositions()==6,"one direct preview composition per accepted demand");
+    check(!preview_compositor.compose({},actual.native_texture()),"invalid scene is rejected");
     std::cout << "transparent_program_max_channel_error=" << maximum_error << '\n';
 }
 }

@@ -24,6 +24,7 @@ public:
     [[nodiscard]] bool recover_output();
     [[nodiscard]] std::uint64_t output_revision() const noexcept;
     [[nodiscard]] kirakara::show::StageFrameTiming last_timing() const noexcept;
+    [[nodiscard]] kirakara::show::win32::UnifiedStageProgramFrame program_frame() const noexcept;
     void shutdown() noexcept;
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] std::uint64_t submissions() const noexcept;

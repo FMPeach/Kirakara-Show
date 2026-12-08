@@ -7,6 +7,7 @@
 #include "native_stage_lyric_presentation.h"
 #include "native_stage_pipeline_diagnostics.h"
 #include "native_stage_preview_load_policy.h"
+#include "native_stage_preview_compositor.h"
 #include "native_stage_program_clock.h"
 #include "native_stage_trace.h"
 #include "native_stage_video_decoder_config.h"
@@ -58,6 +59,7 @@ struct StageTextureSourceState {
     std::uint64_t next_resource_generation{1};
     std::uint64_t visual_notified_resource_generation{};
     bool publication_ready{};
+    bool layered_publication_pending{};
     bool callback_notification_pending{};
     StageTextureFrameAvailableCallback callback{};
     ShowHostStageVisualFrameAvailableCallback visual_callback{};
@@ -83,6 +85,7 @@ struct NativeStageSession {
     NativeStagePipelineDiagnostics pipeline_diagnostics;
     Microsoft::WRL::ComPtr<ID3D11Device> preferred_stage_device;
     kirakara::show::win32::UnifiedStageRenderer unified_stage_renderer;
+    NativeStagePreviewCompositor preview_compositor;
     IdleBackgroundTexture idle_background;
     std::shared_ptr<const IdleBackgroundSource> idle_background_source;
     kirakara::show::StageFrameMailbox native_stage_mailbox;

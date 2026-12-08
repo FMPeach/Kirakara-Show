@@ -331,7 +331,8 @@ if(WIN32)
             COMMAND kirakara_show_physical_hud_output_tests)
 
         add_executable(kirakara_show_native_layer_submission_tests
-            tests/native_layer_submission_tests.cpp)
+            tests/native_layer_submission_tests.cpp
+            apps/show_host/stage/native_stage_preview_compositor.cpp)
         target_compile_definitions(kirakara_show_native_layer_submission_tests PRIVATE NOMINMAX)
         target_link_libraries(kirakara_show_native_layer_submission_tests PRIVATE
             kirakara_show_host_hud dcomp d3d11 dxgi ole32)
@@ -707,6 +708,7 @@ if(WIN32)
 
     # ── show_host DLL for Flutter embedding ──
     add_library(show_host SHARED
+        apps/show_host/stage/native_stage_preview_compositor.cpp
         apps/show_host/overlay/host_hud.cpp
         apps/show_host/show_host_api.cpp
         apps/show_host/host/host_utils.cpp
