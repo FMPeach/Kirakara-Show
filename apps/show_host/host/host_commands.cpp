@@ -39,6 +39,8 @@ void render_idle_frame(ShowHost& host) {
         ;
     if (native_output_visible && !has_ts_stage_output(host)) {
         render_unified_native_stage(host, sampled_lyrics);
+    } else {
+        render_physical_hud(host);
     }
     if (host.native_stage.native_video_start_pending
             && (!native_output_visible || has_ts_stage_output(host))) {

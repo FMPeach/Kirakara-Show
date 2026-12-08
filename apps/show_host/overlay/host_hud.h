@@ -35,6 +35,7 @@ struct HostHudRuntime {
 struct HostHudCallbackRequest { ShowHostLanStateCallback callback{}; void* context{}; };
 void refresh_host_lan_state(ShowHost& host);
 void request_host_hud_refresh(ShowHost& host);
+HostHudLayers build_physical_hud_layers(ShowHost& host);
 void render_physical_hud(ShowHost& host);
 void service_host_hud_timer(ShowHost& host);
 void release_physical_hud(ShowHost& host);

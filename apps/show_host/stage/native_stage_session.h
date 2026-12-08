@@ -13,7 +13,6 @@
 #include "stage_texture_publication_cadence.h"
 
 #include "kirakara/show/stage_frame.hpp"
-#include "kirakara/show/win32/stage_window_presenter.hpp"
 #include "kirakara/show/win32/unified_stage_renderer.hpp"
 
 #include <d3d11.h>
@@ -86,7 +85,6 @@ struct NativeStageSession {
     kirakara::show::win32::UnifiedStageRenderer unified_stage_renderer;
     IdleBackgroundTexture idle_background;
     std::shared_ptr<const IdleBackgroundSource> idle_background_source;
-    kirakara::show::win32::StageWindowPresenter unified_stage_presenter;
     kirakara::show::StageFrameMailbox native_stage_mailbox;
     kirakara::show::StageFrameLease native_last_stage_frame;
     std::atomic<std::uint64_t> native_stage_produced_frames{};

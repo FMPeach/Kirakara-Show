@@ -479,7 +479,6 @@ void reset_unified_stage_device_pipeline(
     host.native_stage.decoded_frame_identity_valid = false;
     release_unified_native_stage_frames(host);
     release_physical_hud(host);
-    host.native_stage.unified_stage_presenter.shutdown();
     host.native_stage.idle_background.reset();
     host.native_stage.unified_stage_renderer.retire();
     host.native_stage.unified_stage_renderer =
@@ -534,7 +533,8 @@ kirakara::show::StageOutputProfile desired_native_stage_profile(
 }
 
 void release_unified_native_stage_frames(ShowHost& host) {
-    host.native_stage.unified_stage_presenter.release_frame();
+    // The physical scene keeps its last accepted read leases until a complete
+    // replacement is committed, including renderer/profile replacement.
     host.native_stage.native_presentation_holds_frame = false;
     host.native_stage.native_last_stage_frame = {};
     host.native_stage.native_stage_mailbox = {};
@@ -580,7 +580,7 @@ bool configure_unified_native_stage(ShowHost& host) {
     if (!has_native_stage_window_output(host)) {
         return true;
     }
-    if (!host.native_stage.unified_stage_presenter.initialize(host.stage_surface_window, device)) {
+    if (!host.hud.physical_output.initialize(host.stage_surface_window, device)) {
         log_line("Unified native Stage presenter initialization failed");
         release_unified_native_stage_frames(host);
         return false;
@@ -591,8 +591,8 @@ bool configure_unified_native_stage(ShowHost& host) {
         std::max<LONG>(1, client.right - client.left));
     const auto height = static_cast<std::uint32_t>(
         std::max<LONG>(1, client.bottom - client.top));
-    if (!host.native_stage.unified_stage_presenter.resize(width, height)) {
-        log_line("Unified native Stage swap chain resize failed");
+    if (!host.hud.physical_output.resize(width, height)) {
+        log_line("Unified native Stage scene resize failed");
         return false;
     }
     ShowWindow(host.stage_surface_window, SW_SHOWNOACTIVATE);
@@ -1147,7 +1147,9 @@ bool publish_unified_native_stage_frame(
             .diagnostics = host.native_stage.pipeline_diagnostics.enabled()
                 ? &render_timings : nullptr,
             .lyric_project_time = lyric_time,
-            .record_program = has_physical_stage_output(host) && host.hud.program_drawing_requested,
+            .record_program = false,
+            .separate_program = has_physical_stage_output(host),
+            .publish_clean_frame = has_active_stage_texture_source(host),
         });
     record_stage_render_timings(
         host.native_stage.pipeline_diagnostics, render_timings);
@@ -1170,10 +1172,12 @@ bool publish_unified_native_stage_frame(
         generation, host.native_stage.native_stage_next_frame_id);
     ++host.native_stage.native_stage_next_frame_id;
     auto latest = host.native_stage.native_stage_mailbox.take_latest();
-    if (!latest) return false;
     if (has_native_stage_window_output(host)) {
-        host.native_stage.native_last_stage_frame = std::move(latest);
+        const auto program=host.native_stage.unified_stage_renderer.program_frame();
+        if (!program.valid()) return false;
+        host.native_stage.native_last_stage_frame = program.foreground;
     } else {
+        if (!latest) return false;
         // Flutter owns the only visible Sink in controller-only mode. Do not
         // retain a second lease that forces the pool to rotate DXGI handles.
         host.native_stage.native_last_stage_frame = {};
@@ -1190,8 +1194,14 @@ void render_unified_native_stage(ShowHost& host,
         || has_active_stage_texture_source(host);
     if (!output_visible || has_ts_stage_output(host)
             || !configure_unified_native_stage(host)) {
+        render_physical_hud(host);
         return;
     }
+    struct HudRefresh {
+        ShowHost& host;
+        bool needed{true};
+        ~HudRefresh() { if(needed) render_physical_hud(host); }
+    } hud_refresh{host};
     NativeStagePipelineDurationScope stage_tick_timing(
         host.native_stage.pipeline_diagnostics,
         NativeStagePipelineEvent::stage_tick);
@@ -1378,7 +1388,7 @@ void render_unified_native_stage(ShowHost& host,
         .overlay_revision = host.playback.stage_overlay_revision.load(
             std::memory_order_acquire),
         .output_revision = native_window_output
-            ? host.native_stage.unified_stage_presenter.output_revision() : 0,
+            ? host.hud.physical_output.output_revision() : 0,
         .output_width = profile.width,
         .output_height = profile.height,
     };
@@ -1450,14 +1460,17 @@ void render_unified_native_stage(ShowHost& host,
                 host.output_transition.transition_hold_started = {};
             }
         };
-        const auto present_frame = [&host]() {
+        const auto layers=build_physical_hud_layers(host);
+        // One HUD evaluation per Stage tick, including recovery retries.
+        hud_refresh.needed=false;
+        const auto present_frame = [&host,&layers]() {
             if (!host.native_stage.native_last_stage_frame) return false;
             NativeStagePipelineDurationScope present_timing(
                 host.native_stage.pipeline_diagnostics,
                 NativeStagePipelineEvent::physical_present);
             const bool presented =
-                host.native_stage.unified_stage_presenter.present(
-                    host.native_stage.native_last_stage_frame, false);
+                host.hud.physical_output.present_program(
+                    host.native_stage.unified_stage_renderer.program_frame(), layers);
             if (presented) {
                 host.native_stage.pipeline_diagnostics.increment(
                     NativeStagePipelineCounter::physical_presents);
@@ -1476,7 +1489,7 @@ void render_unified_native_stage(ShowHost& host,
             host.native_stage.native_present_error_log_due = now + std::chrono::seconds(1);
             log_hresult("Unified native Stage present failed",
                 static_cast<HRESULT>(
-                    host.native_stage.unified_stage_presenter.last_error_code()));
+                    host.hud.physical_output.last_error()));
         }
         auto* device = static_cast<ID3D11Device*>(
             host.native_stage.unified_stage_renderer.native_d3d_device());
@@ -1484,17 +1497,17 @@ void render_unified_native_stage(ShowHost& host,
             log_line("Unified native Stage device removed; rebuilding");
             begin_native_output_recovery(host);
             reset_unified_stage_device_pipeline(host, true);
-        } else if (host.native_stage.unified_stage_presenter.recover_output()
+        } else if (host.hud.physical_output.recover_output()
                 && present_frame()) {
             finish_present();
         } else {
             if (log_present_error) {
                 log_hresult("Unified native Stage output recovery failed",
                     static_cast<HRESULT>(
-                        host.native_stage.unified_stage_presenter.last_error_code()));
+                        host.hud.physical_output.last_error()));
             }
             begin_native_output_recovery(host);
-            host.native_stage.unified_stage_presenter.shutdown();
+            host.hud.physical_output.shutdown();
         }
         return;
     }

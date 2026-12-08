@@ -5,19 +5,6 @@
 #include <cmath>
 
 namespace {
-void request_program_drawing(ShowHost& host,bool wanted) {
-    if(host.hud.program_drawing_requested==wanted) return;
-    host.hud.program_drawing_requested=wanted;
-    if(wanted) {
-        // One event-driven refresh also covers a paused/idle activation. It
-        // reuses the existing render loop and leaves all playback clocks alone.
-        host.native_stage.force_stage_redraw=true;
-        PostMessageW(host.window,kHostIdleStageRefreshMessage,0,0);
-    } else {
-        host.native_stage.unified_stage_renderer.clear_program_drawing();
-        host.hud.program_layers.reset();
-    }
-}
 void cancel_animation_timer(ShowHost& host) {
     if (host.hud.animation_timer_active) {
         KillTimer(host.window, kHostHudAnimationTimer);
@@ -56,13 +43,11 @@ void refresh_host_lan_state(ShowHost& host) {
     if (host.hud.callback) host.hud.callback(host.hud.callback_context, revision, *available);
     render_physical_hud(host);
 }
-void render_physical_hud(ShowHost& host) {
+HostHudLayers build_physical_hud_layers(ShowHost& host) {
     if (has_ts_stage_output(host)) {
-        request_program_drawing(host,false);
         host.hud.announcement_renderer.hide();
         cancel_animation_timer(host);
-        static_cast<void>(host.hud.physical_output.present({}));
-        return;
+        return {};
     }
     const auto playback_state = host.playback.state.load();
     const bool active = host.playback.current_media.loaded && (playback_state == SHOW_STATE_PLAYING
@@ -76,11 +61,9 @@ void render_physical_hud(ShowHost& host) {
         host.native_stage.stage_program_ready || (active && host.playback.current_media.video.empty() && advancing),
         host.output_transition.native_transition_holding});
     if (!has_physical_stage_output(host)) {
-        request_program_drawing(host,false);
         host.hud.announcement_renderer.hide();
         cancel_animation_timer(host);
-        static_cast<void>(host.hud.physical_output.present({}));
-        return;
+        return {};
     }
     auto* device = host.native_stage.unified_stage_renderer.native_d3d_device();
     const auto profile = host.native_stage.unified_stage_renderer.profile();
@@ -105,22 +88,16 @@ void render_physical_hud(ShowHost& host) {
         deadline = deadline > 0 ? std::min(deadline, next_tick) : next_tick;
     }
     schedule_animation_timer(host, now, deadline);
-    const bool low_visible=layers.card.visible || layers.announcement.visible;
-    request_program_drawing(host,low_visible);
-    if(low_visible) {
-        const auto program=host.native_stage.unified_stage_renderer.program_drawing();
-        const auto presented=host.native_stage.unified_stage_presenter.last_timing();
-        if(!program.valid() || presented.duration_100ns<=0 || program.timing.generation!=presented.generation
-                || program.timing.frame_id!=presented.frame_id
-                || !host.hud.program_layers.apply(program,layers)) {
-            // Wait for the matching clean frame, rather than pairing the next
-            // program's text with the last accepted picture during recovery.
-            layers.card.visible=false; layers.announcement.visible=false;
-        }
-    }
-    if (!layers.card.visible && !layers.action.visible && !layers.announcement.visible) {
-        static_cast<void>(host.hud.physical_output.present({}));
-    } else if (host.hud.physical_output.initialize(host.stage_surface_window, device)) {
+    return layers;
+}
+
+void render_physical_hud(ShowHost& host) {
+    const auto layers=build_physical_hud_layers(host);
+    if (has_ts_stage_output(host) || !has_physical_stage_output(host)) {
+        host.hud.physical_output.shutdown();
+    } else if (host.hud.physical_output.last_timing().duration_100ns>0) {
+        // Independent HUD events reuse only the last accepted scene. A newer
+        // renderer candidate is committed by Native Stage with its clock gate.
         static_cast<void>(host.hud.physical_output.present(layers));
     }
 }
@@ -133,7 +110,6 @@ void service_host_hud_timer(ShowHost& host) {
 void release_physical_hud(ShowHost& host) {
     cancel_animation_timer(host);
     host.hud.physical_output.shutdown();
-    request_program_drawing(host,false);
     host.hud.physical_renderer.reset();
     host.hud.action_renderer.reset();
     host.hud.announcement_renderer.reset();

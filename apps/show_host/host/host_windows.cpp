@@ -57,7 +57,7 @@ LRESULT CALLBACK video_blank_proc(
     case WM_NCHITTEST:
         return HTTRANSPARENT;
     case WM_PAINT:
-        if (host && host->native_stage.unified_stage_presenter.initialized()) {
+        if (host && host->hud.physical_output.initialized()) {
             host->native_stage.force_stage_redraw = true;
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
@@ -66,7 +66,7 @@ LRESULT CALLBACK video_blank_proc(
         }
         break;
     case WM_ERASEBKGND: {
-        if (host && host->native_stage.unified_stage_presenter.initialized()) return TRUE;
+        if (host && host->hud.physical_output.initialized()) return TRUE;
         RECT rect{};
         GetClientRect(hwnd, &rect);
         FillRect(reinterpret_cast<HDC>(wparam), &rect,
@@ -224,8 +224,9 @@ LRESULT CALLBACK stage_proc(
                 && (host->native_stage.idle_background_source || host->native_stage.force_stage_redraw)
                 && !has_ts_stage_output(*host)) {
             render_unified_native_stage(*host);
+        } else if (host) {
+            render_physical_hud(*host);
         }
-        if (host) render_physical_hud(*host);
         return 0;
     case kHostHudStateMessage:
     case kHostHudQrMessage:
@@ -387,7 +388,7 @@ LRESULT CALLBACK stage_proc(
         if (host) {
             host->render_loop_active = false;
             release_unified_native_stage_frames(*host);
-            host->native_stage.unified_stage_presenter.shutdown();
+            host->hud.physical_output.shutdown();
             if (host->media_clock_window) {
                 DestroyWindow(host->media_clock_window);
                 host->media_clock_window = nullptr;
@@ -509,7 +510,6 @@ void stage_thread_main(ShowHost* host) {
             const auto now = std::chrono::steady_clock::now();
             if (now >= next_render_due) {
                 render_idle_frame(*host);
-                render_physical_hud(*host);
                 next_render_due += kStageRenderInterval;
                 const auto completed = std::chrono::steady_clock::now();
                 std::uint64_t missed_slots{};
@@ -562,7 +562,6 @@ void stage_thread_main(ShowHost* host) {
     host->native_stage.standby_video_decoder.stop();
     host->native_stage.standby_video_decoder_started = false;
     release_unified_native_stage_frames(*host);
-    host->native_stage.unified_stage_presenter.shutdown();
     host->native_stage.unified_stage_renderer.retire();
     host->native_stage.unified_stage_renderer =
         kirakara::show::win32::UnifiedStageRenderer{};

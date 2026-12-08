@@ -239,8 +239,8 @@ void resize_stage_surface(ShowHost& host) {
     SetWindowPos(host.stage_surface_window, HWND_TOP,
         0, 0, rect.right - rect.left, rect.bottom - rect.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    if (host.native_stage.unified_stage_presenter.initialized()) {
-        static_cast<void>(host.native_stage.unified_stage_presenter.resize(
+    if (host.hud.physical_output.initialized()) {
+        static_cast<void>(host.hud.physical_output.resize(
             static_cast<std::uint32_t>(std::max<LONG>(
                 1, rect.right - rect.left)),
             static_cast<std::uint32_t>(std::max<LONG>(
