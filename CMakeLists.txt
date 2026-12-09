@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(KirakaraShow VERSION 0.1.0 LANGUAGES CXX)
 
 option(KIRAKARA_BUILD_TESTS "Build Kirakara Show tests" ON)
+option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer (macOS)" OFF)
 
 add_library(kirakara_show
     src/font_request.cpp
@@ -898,5 +899,72 @@ if(WIN32)
                     -Baseline "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/show_host_exports.txt"
                     -Objdump "${KIRAKARA_ABI_OBJDUMP}")
         endif()
+    endif()
+endif()
+
+if(KIRAKARA_BUILD_SKIA)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA currently supports macOS only")
+    endif()
+    if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.15")
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA requires macOS 10.15 or newer for std::filesystem")
+    endif()
+
+    set(KIRAKARA_SKIA_INCLUDE_DIR "" CACHE PATH "Path to Skia root directory containing include/core/SkCanvas.h")
+    set(KIRAKARA_SKIA_LIBRARY "" CACHE FILEPATH "Path to libskia library")
+    set(KIRAKARA_SKIA_DEFINITIONS "" CACHE STRING "Semicolon-separated compile definitions matching the Skia build")
+    set(KIRAKARA_SKIA_EXTRA_LIBRARIES "" CACHE STRING "Additional libraries or frameworks required by static libskia")
+
+    set(_kirakara_skia_target "")
+    if(NOT (KIRAKARA_SKIA_INCLUDE_DIR AND KIRAKARA_SKIA_LIBRARY))
+        find_package(skia CONFIG QUIET)
+        if(TARGET skia::skia)
+            set(_kirakara_skia_target skia::skia)
+        elseif(TARGET skia)
+            set(_kirakara_skia_target skia)
+        else()
+            find_package(unofficial-skia CONFIG QUIET)
+            if(TARGET unofficial::skia::skia)
+                set(_kirakara_skia_target unofficial::skia::skia)
+            endif()
+        endif()
+    endif()
+
+    if(NOT _kirakara_skia_target AND NOT (KIRAKARA_SKIA_INCLUDE_DIR AND KIRAKARA_SKIA_LIBRARY))
+        message(FATAL_ERROR "Skia not found; install skia/unofficial-skia CMake package or set both KIRAKARA_SKIA_INCLUDE_DIR and KIRAKARA_SKIA_LIBRARY")
+    endif()
+
+    add_library(kirakara_show_skia
+        src/skia/font_mgr_macos.cpp
+        src/skia/font_resolver.cpp
+        src/skia/lyric_renderer.cpp
+        src/skia/song_title_renderer.cpp
+    )
+    add_library(Kirakara::ShowSkia ALIAS kirakara_show_skia)
+    target_compile_features(kirakara_show_skia PUBLIC cxx_std_20)
+    target_compile_options(kirakara_show_skia PRIVATE -Wall -Wextra -Wpedantic)
+    target_include_directories(kirakara_show_skia
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:include>)
+    target_link_libraries(kirakara_show_skia
+        PUBLIC Kirakara::Show
+        PRIVATE
+            "-framework ApplicationServices"
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+            "-framework CoreText"
+            "-framework ImageIO")
+    if(_kirakara_skia_target)
+        target_link_libraries(kirakara_show_skia PRIVATE ${_kirakara_skia_target})
+    else()
+        target_include_directories(kirakara_show_skia SYSTEM PRIVATE "${KIRAKARA_SKIA_INCLUDE_DIR}")
+        target_link_libraries(kirakara_show_skia PRIVATE "${KIRAKARA_SKIA_LIBRARY}")
+    endif()
+    if(KIRAKARA_SKIA_DEFINITIONS)
+        target_compile_definitions(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_DEFINITIONS})
+    endif()
+    if(KIRAKARA_SKIA_EXTRA_LIBRARIES)
+        target_link_libraries(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
     endif()
 endif()
