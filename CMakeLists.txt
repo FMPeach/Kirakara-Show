@@ -4,6 +4,7 @@ project(KirakaraShow VERSION 0.1.0 LANGUAGES CXX)
 
 option(KIRAKARA_BUILD_TESTS "Build Kirakara Show tests" ON)
 option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer (macOS)" OFF)
+option(KIRAKARA_BUILD_MACOS_DEMO "Build Kirakara Show macOS Skia + Metal demo" ON)
 
 add_library(kirakara_show
     src/font_request.cpp
@@ -966,5 +967,45 @@ if(KIRAKARA_BUILD_SKIA)
     endif()
     if(KIRAKARA_SKIA_EXTRA_LIBRARIES)
         target_link_libraries(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
+    endif()
+
+    if(KIRAKARA_BUILD_MACOS_DEMO)
+        enable_language(OBJCXX)
+        add_executable(kirakara_show_macos_demo
+            apps/show_host/macos/metal_demo.mm
+        )
+        target_compile_features(kirakara_show_macos_demo PRIVATE cxx_std_20)
+        target_compile_options(kirakara_show_macos_demo PRIVATE
+            -Wall -Wextra -Wpedantic -fobjc-arc)
+        target_link_libraries(kirakara_show_macos_demo
+            PRIVATE
+                Kirakara::ShowSkia
+                Kirakara::Show
+                "-framework Cocoa"
+                "-framework CoreFoundation"
+                "-framework CoreGraphics"
+                "-framework ImageIO"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+                "-framework UniformTypeIdentifiers")
+        if(_kirakara_skia_target)
+            target_link_libraries(kirakara_show_macos_demo PRIVATE ${_kirakara_skia_target})
+        else()
+            target_include_directories(kirakara_show_macos_demo SYSTEM PRIVATE "${KIRAKARA_SKIA_INCLUDE_DIR}")
+            target_link_libraries(kirakara_show_macos_demo PRIVATE "${KIRAKARA_SKIA_LIBRARY}")
+            get_filename_component(_kirakara_skia_lib_dir "${KIRAKARA_SKIA_LIBRARY}" DIRECTORY)
+            foreach(_dep png jpeg webp zlib wuffs expat freetype2 skcms)
+                if(EXISTS "${_kirakara_skia_lib_dir}/lib${_dep}.a")
+                    target_link_libraries(kirakara_show_macos_demo PRIVATE "${_kirakara_skia_lib_dir}/lib${_dep}.a")
+                endif()
+            endforeach()
+        endif()
+        if(KIRAKARA_SKIA_DEFINITIONS)
+            target_compile_definitions(kirakara_show_macos_demo PRIVATE ${KIRAKARA_SKIA_DEFINITIONS})
+        endif()
+        if(KIRAKARA_SKIA_EXTRA_LIBRARIES)
+            target_link_libraries(kirakara_show_macos_demo PRIVATE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
+        endif()
     endif()
 endif()

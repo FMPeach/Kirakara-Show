@@ -39,6 +39,8 @@ struct SongTitleRenderer::Impl {
     detail::FontResolver font_resolver;
     detail::AttachedTarget target;
     bool initialized{};
+    const void* cached_resource_domain{};
+    bool cached_hardware_accelerated{};
     std::unordered_map<std::string, std::shared_ptr<const detail::CachedGlyphShape>> glyph_cache;
     std::unordered_map<std::string, detail::LineMetrics> line_metrics_cache;
 
@@ -76,11 +78,23 @@ struct SongTitleRenderer::Impl {
 
     void shutdown() {
         target.clear();
+        cached_resource_domain = nullptr;
+        cached_hardware_accelerated = false;
         glyph_cache.clear();
         line_metrics_cache.clear();
         block_image_cache.clear();
         font_resolver.reset();
         initialized = false;
+    }
+
+    void sync_resource_domain() noexcept {
+        const void* next_domain = detail::canvas_resource_domain(target.canvas());
+        const bool next_hw = target.hardware_accelerated;
+        if (next_domain != cached_resource_domain || next_hw != cached_hardware_accelerated) {
+            block_image_cache.clear();
+            cached_resource_domain = next_domain;
+            cached_hardware_accelerated = next_hw;
+        }
     }
 
     void invalidate_block_cache() noexcept {
@@ -376,7 +390,9 @@ void SongTitleRenderer::invalidate_block_cache() noexcept {
 }
 
 bool SongTitleRenderer::attach_target(const NativeRenderTarget& target) {
-    return impl_ && impl_->target.attach(target);
+    if (!impl_ || !impl_->target.attach(target)) return false;
+    impl_->sync_resource_domain();
+    return true;
 }
 
 bool SongTitleRenderer::attach_canvas(void* skia_canvas, std::uint32_t canvas_width,
@@ -392,8 +408,12 @@ bool SongTitleRenderer::attach_canvas(void* skia_canvas, std::uint32_t canvas_wi
 
 bool SongTitleRenderer::attach_pixel_buffer(void* pixels, std::uint32_t width,
         std::uint32_t height, std::size_t row_bytes, bool bgra, float dpi_scale) {
-    return impl_ && impl_->target.attach_pixel_buffer(
-        pixels, width, height, row_bytes, bgra, dpi_scale);
+    if (!impl_ || !impl_->target.attach_pixel_buffer(
+            pixels, width, height, row_bytes, bgra, dpi_scale)) {
+        return false;
+    }
+    impl_->sync_resource_domain();
+    return true;
 }
 
 bool SongTitleRenderer::render(const SongTitleConfig& config, Seconds project_time,

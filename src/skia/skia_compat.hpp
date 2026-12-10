@@ -129,6 +129,16 @@ inline bool canvas_is_hardware_accelerated(const Canvas* canvas) noexcept {
     return false;
 }
 
+template <typename Canvas = SkCanvas>
+inline const void* canvas_resource_domain(const Canvas* canvas) noexcept {
+    if (!canvas) return nullptr;
+    if (const auto* ctx = canvas->recordingContext()) return ctx;
+    if constexpr (requires { canvas->recorder(); }) {
+        if (const auto* rec = canvas->recorder()) return rec;
+    }
+    return nullptr;
+}
+
 template <typename Path = SkPath>
 inline bool widen_stroke_path(const Path& src, const SkPaint& stroke_paint,
         Path& dst) {
