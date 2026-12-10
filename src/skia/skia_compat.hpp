@@ -61,7 +61,8 @@ inline sk_sp<SkShader> make_linear_gradient(
 #endif
 }
 
-inline void font_get_width(const SkFont& font, SkGlyphID glyph, SkScalar& advance) {
+template <typename Font = SkFont>
+inline void font_get_width(const Font& font, SkGlyphID glyph, SkScalar& advance) {
     if constexpr (requires {
             font.getWidths(SkSpan<const SkGlyphID>{}, SkSpan<SkScalar>{});
         }) {
@@ -71,7 +72,8 @@ inline void font_get_width(const SkFont& font, SkGlyphID glyph, SkScalar& advanc
     }
 }
 
-inline void font_get_width_bounds(const SkFont& font, SkGlyphID glyph,
+template <typename Font = SkFont>
+inline void font_get_width_bounds(const Font& font, SkGlyphID glyph,
         SkScalar& advance, SkRect& bounds) {
     if constexpr (requires {
             font.getWidthsBounds(
@@ -87,7 +89,8 @@ inline void font_get_width_bounds(const SkFont& font, SkGlyphID glyph,
     }
 }
 
-inline bool font_get_path(const SkFont& font, SkGlyphID glyph, SkPath& out_path) {
+template <typename Font = SkFont>
+inline bool font_get_path(const Font& font, SkGlyphID glyph, SkPath& out_path) {
     if constexpr (requires {
             { font.getPath(glyph) } -> std::same_as<std::optional<SkPath>>;
         }) {
@@ -100,7 +103,8 @@ inline bool font_get_path(const SkFont& font, SkGlyphID glyph, SkPath& out_path)
     }
 }
 
-inline void canvas_draw_single_glyph(SkCanvas* canvas, SkGlyphID glyph,
+template <typename Canvas = SkCanvas>
+inline void canvas_draw_single_glyph(Canvas* canvas, SkGlyphID glyph,
         SkPoint position, SkPoint origin, const SkFont& font, const SkPaint& paint) {
     if constexpr (requires {
             canvas->drawGlyphs(
@@ -115,7 +119,8 @@ inline void canvas_draw_single_glyph(SkCanvas* canvas, SkGlyphID glyph,
     }
 }
 
-inline bool canvas_is_hardware_accelerated(const SkCanvas* canvas) noexcept {
+template <typename Canvas = SkCanvas>
+inline bool canvas_is_hardware_accelerated(const Canvas* canvas) noexcept {
     if (!canvas) return false;
     if (canvas->recordingContext() != nullptr) return true;
     if constexpr (requires { canvas->recorder(); }) {
@@ -124,8 +129,9 @@ inline bool canvas_is_hardware_accelerated(const SkCanvas* canvas) noexcept {
     return false;
 }
 
-inline bool widen_stroke_path(const SkPath& src, const SkPaint& stroke_paint,
-        SkPath& dst) {
+template <typename Path = SkPath>
+inline bool widen_stroke_path(const Path& src, const SkPaint& stroke_paint,
+        Path& dst) {
 #if KIRAKARA_SKIA_HAS_PATH_UTILS
     if constexpr (requires {
             skpathutils::FillPathWithPaint(src, stroke_paint, &dst);
@@ -145,7 +151,8 @@ inline bool widen_stroke_path(const SkPath& src, const SkPaint& stroke_paint,
 #endif
 }
 
-inline sk_sp<SkImage> make_raster_mipmap_image(sk_sp<SkImage> image) {
+template <typename Image = SkImage>
+inline sk_sp<Image> make_raster_mipmap_image(sk_sp<Image> image) {
     if (!image) return nullptr;
     if constexpr (requires { image->makeRasterImage(nullptr); }) {
         if (auto raster = image->makeRasterImage(nullptr)) {
