@@ -3,7 +3,7 @@
 #include "kirakara/show/renderer.hpp"
 #include "kirakara/show/render_style.hpp"
 #include "kirakara/show/types.hpp"
-#include "font_mgr.hpp"
+#include "font_platform.hpp"
 #include "font_resolver.hpp"
 #include "skia_compat.hpp"
 
@@ -437,7 +437,7 @@ inline CachedGlyphShape build_glyph_shape(
     if (codepoints.size() > 1) {
         const sk_sp<SkTypeface> primary = !font_state.typefaces.empty()
             ? font_state.typefaces.front() : nullptr;
-        const auto shaped = shape_cluster_macos(text, primary, size);
+        const auto shaped = shape_cluster(text, primary, size);
         if (shaped.ok) {
             used_shaper = true;
             total_advance = shaped.total_advance;

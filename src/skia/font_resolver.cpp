@@ -1,5 +1,5 @@
 #include "font_resolver.hpp"
-#include "font_mgr.hpp"
+#include "font_platform.hpp"
 #include "skia_common.hpp"
 
 #include <include/core/SkFontTypes.h>
@@ -39,28 +39,18 @@ std::vector<std::wstring> expanded_families(
     std::vector<std::wstring> result;
     for (const auto& family : requested) {
         const auto generic = lower_ascii(trimmed(family));
-        if (generic == L"sans-serif" || generic == L"system-ui") {
-            for (const auto* value : {L"Hiragino Sans", L"PingFang SC",
-                    L"Helvetica Neue"}) {
-                append_unique(result, value);
-            }
-        } else if (generic == L"serif") {
-            for (const auto* value : {L"Hiragino Mincho ProN", L"Songti SC",
-                    L"Times New Roman"}) {
-                append_unique(result, value);
-            }
-        } else if (generic == L"monospace") {
-            for (const auto* value : {L"Menlo", L"Osaka", L"Courier New"}) {
-                append_unique(result, value);
+        const auto mapped = platform_generic_families(generic);
+        if (!mapped.empty()) {
+            for (const auto value : mapped) {
+                append_unique(result, std::wstring{value});
             }
         } else {
             append_unique(result, family);
         }
     }
 
-    for (const auto* value : {L"Hiragino Sans", L"PingFang SC",
-            L"Apple SD Gothic Neo", L"Helvetica Neue"}) {
-        append_unique(result, value);
+    for (const auto value : platform_default_fallback_families()) {
+        append_unique(result, std::wstring{value});
     }
     return result;
 }
@@ -148,7 +138,7 @@ const ResolvedFont& FontResolver::resolve(
                 SkFontStyle::kUpright_Slant);
             primary = match_family(font_mgr_.get(), requested_utf8, resolved->font_style);
             if (!primary) primary = std::move(exact_family);
-        } else if (auto full_face = match_full_face_macos(requested_utf8)) {
+        } else if (auto full_face = match_full_face(requested_utf8)) {
             resolved->primary_family_utf8 = requested_utf8;
             resolved->explicit_face = true;
             resolved->request.base_weight = full_face->fontStyle().weight();
@@ -199,7 +189,7 @@ const ResolvedFont& FontResolver::resolve(
                         break;
                     }
                 }
-                if (auto face = match_full_face_macos(full_name)) {
+                if (auto face = match_full_face(full_name)) {
                     resolved->primary_family_utf8 = full_name;
                     primary = std::move(face);
                     break;
@@ -225,7 +215,7 @@ const ResolvedFont& FontResolver::resolve(
                     font_mgr_.get(), wide_to_utf8(parsed.family_name), resolved->font_style);
             }
             if (!matched) {
-                matched = match_full_face_macos(full_name);
+                matched = match_full_face(full_name);
             }
             append_unique_typeface(resolved->typefaces, std::move(matched));
         }

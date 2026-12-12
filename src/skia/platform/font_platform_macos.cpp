@@ -1,4 +1,4 @@
-#include "font_mgr.hpp"
+#include "../font_platform.hpp"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreText/CoreText.h>
@@ -7,6 +7,7 @@
 #include <include/ports/SkTypeface_mac.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -69,7 +70,7 @@ sk_sp<SkFontMgr> create_platform_font_mgr() {
     return mgr ? mgr : SkFontMgr::RefEmpty();
 }
 
-sk_sp<SkTypeface> match_full_face_macos(const std::string& full_name_utf8) {
+sk_sp<SkTypeface> match_full_face(const std::string& full_name_utf8) {
     if (full_name_utf8.empty()) return nullptr;
     CFStringRef name = create_cf_string(full_name_utf8);
     if (!name) return nullptr;
@@ -81,7 +82,7 @@ sk_sp<SkTypeface> match_full_face_macos(const std::string& full_name_utf8) {
     return typeface;
 }
 
-ShapedRunResult shape_cluster_macos(std::string_view utf8,
+ShapedRunResult shape_cluster(std::string_view utf8,
         const sk_sp<SkTypeface>& primary_typeface, float size) {
     ShapedRunResult result;
     if (utf8.empty() || size <= 0.0F) return result;
@@ -157,6 +158,36 @@ ShapedRunResult shape_cluster_macos(std::string_view utf8,
     CFRelease(line);
     result.ok = true;
     return result;
+}
+
+std::span<const std::wstring_view> platform_generic_families(
+        std::wstring_view generic_family) noexcept {
+    static constexpr std::array<std::wstring_view, 3> kSansSerif{
+        L"Hiragino Sans", L"PingFang SC", L"Helvetica Neue",
+    };
+    static constexpr std::array<std::wstring_view, 3> kSerif{
+        L"Hiragino Mincho ProN", L"Songti SC", L"Times New Roman",
+    };
+    static constexpr std::array<std::wstring_view, 3> kMonospace{
+        L"Menlo", L"Osaka", L"Courier New",
+    };
+    if (generic_family == L"sans-serif" || generic_family == L"system-ui") {
+        return kSansSerif;
+    }
+    if (generic_family == L"serif") {
+        return kSerif;
+    }
+    if (generic_family == L"monospace") {
+        return kMonospace;
+    }
+    return {};
+}
+
+std::span<const std::wstring_view> platform_default_fallback_families() noexcept {
+    static constexpr std::array<std::wstring_view, 4> kDefaults{
+        L"Hiragino Sans", L"PingFang SC", L"Apple SD Gothic Neo", L"Helvetica Neue",
+    };
+    return kDefaults;
 }
 
 }

@@ -4,6 +4,7 @@
 #include <include/core/SkRefCnt.h>
 #include <include/core/SkTypeface.h>
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,9 +27,14 @@ struct ShapedRunResult {
 
 sk_sp<SkFontMgr> create_platform_font_mgr();
 
-sk_sp<SkTypeface> match_full_face_macos(const std::string& full_name_utf8);
+sk_sp<SkTypeface> match_full_face(const std::string& full_name_utf8);
 
-ShapedRunResult shape_cluster_macos(std::string_view utf8,
+ShapedRunResult shape_cluster(std::string_view utf8,
     const sk_sp<SkTypeface>& primary_typeface, float size);
+
+std::span<const std::wstring_view> platform_generic_families(
+    std::wstring_view generic_family) noexcept;
+
+std::span<const std::wstring_view> platform_default_fallback_families() noexcept;
 
 }

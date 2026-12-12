@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(KirakaraShow VERSION 0.1.0 LANGUAGES CXX)
 
 option(KIRAKARA_BUILD_TESTS "Build Kirakara Show tests" ON)
-option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer (macOS)" OFF)
+option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer" OFF)
 option(KIRAKARA_BUILD_MACOS_DEMO "Build Kirakara Show macOS Skia + Metal demo" ON)
 
 add_library(kirakara_show
@@ -904,11 +904,23 @@ if(WIN32)
 endif()
 
 if(KIRAKARA_BUILD_SKIA)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA currently supports macOS only")
-    endif()
-    if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.15")
-        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA requires macOS 10.15 or newer for std::filesystem")
+    if(APPLE)
+        if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.15")
+            message(FATAL_ERROR "KIRAKARA_BUILD_SKIA requires macOS 10.15 or newer for std::filesystem")
+        endif()
+        set(_kirakara_skia_platform_sources src/skia/platform/font_platform_macos.cpp)
+        set(_kirakara_skia_platform_libs
+            "-framework ApplicationServices"
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+            "-framework CoreText"
+            "-framework ImageIO")
+    elseif(ANDROID)
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Android font platform backend (src/skia/platform/font_platform_android.cpp) is not implemented yet")
+    elseif(UNIX)
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Linux font platform backend (src/skia/platform/font_platform_linux.cpp) is not implemented yet")
+    else()
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA is not configured for platform ${CMAKE_SYSTEM_NAME}")
     endif()
 
     set(KIRAKARA_SKIA_INCLUDE_DIR "" CACHE PATH "Path to Skia root directory containing include/core/SkCanvas.h")
@@ -936,7 +948,7 @@ if(KIRAKARA_BUILD_SKIA)
     endif()
 
     add_library(kirakara_show_skia
-        src/skia/font_mgr_macos.cpp
+        ${_kirakara_skia_platform_sources}
         src/skia/font_resolver.cpp
         src/skia/lyric_renderer.cpp
         src/skia/song_title_renderer.cpp
@@ -950,12 +962,7 @@ if(KIRAKARA_BUILD_SKIA)
             $<INSTALL_INTERFACE:include>)
     target_link_libraries(kirakara_show_skia
         PUBLIC Kirakara::Show
-        PRIVATE
-            "-framework ApplicationServices"
-            "-framework CoreFoundation"
-            "-framework CoreGraphics"
-            "-framework CoreText"
-            "-framework ImageIO")
+        PRIVATE ${_kirakara_skia_platform_libs})
     if(_kirakara_skia_target)
         target_link_libraries(kirakara_show_skia PRIVATE ${_kirakara_skia_target})
     else()
@@ -969,10 +976,10 @@ if(KIRAKARA_BUILD_SKIA)
         target_link_libraries(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
     endif()
 
-    if(KIRAKARA_BUILD_MACOS_DEMO)
+    if(APPLE AND KIRAKARA_BUILD_MACOS_DEMO)
         enable_language(OBJCXX)
         add_executable(kirakara_show_macos_demo
-            apps/show_host/macos/metal_demo.mm
+            apps/macos_demo/main.mm
         )
         target_compile_features(kirakara_show_macos_demo PRIVATE cxx_std_20)
         target_compile_options(kirakara_show_macos_demo PRIVATE
@@ -993,7 +1000,6 @@ if(KIRAKARA_BUILD_SKIA)
             target_link_libraries(kirakara_show_macos_demo PRIVATE ${_kirakara_skia_target})
         else()
             target_include_directories(kirakara_show_macos_demo SYSTEM PRIVATE "${KIRAKARA_SKIA_INCLUDE_DIR}")
-            target_link_libraries(kirakara_show_macos_demo PRIVATE "${KIRAKARA_SKIA_LIBRARY}")
             get_filename_component(_kirakara_skia_lib_dir "${KIRAKARA_SKIA_LIBRARY}" DIRECTORY)
             foreach(_dep png jpeg webp zlib wuffs expat freetype2 skcms)
                 if(EXISTS "${_kirakara_skia_lib_dir}/lib${_dep}.a")

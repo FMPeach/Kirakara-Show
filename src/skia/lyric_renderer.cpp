@@ -1,6 +1,6 @@
 #include "kirakara/show/skia/lyric_renderer.hpp"
 #include "kirakara/show/timeline.hpp"
-#include "font_mgr.hpp"
+#include "font_platform.hpp"
 #include "font_resolver.hpp"
 #include "skia_common.hpp"
 #include "skia_compat.hpp"
@@ -336,7 +336,7 @@ struct LyricRenderer::Impl {
         if (codepoints.size() > 1) {
             const sk_sp<SkTypeface> primary = !state.typefaces.empty()
                 ? state.typefaces.front() : nullptr;
-            const auto shaped = detail::shape_cluster_macos(text, primary, size);
+            const auto shaped = detail::shape_cluster(text, primary, size);
             if (shaped.ok) {
                 total = shaped.total_advance;
                 used_shaper = true;
