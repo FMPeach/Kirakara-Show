@@ -107,6 +107,17 @@ PreparedDocument prepare_timeline(
         line.first_in_paragraph = line.line_in_paragraph <= 1;
         line.last_in_paragraph = i + 1 == result.lines.size()
             || result.lines[i + 1].paragraph != line.paragraph;
+
+        // A waiting line cannot fade in behind a walking predecessor. Protection
+        // can outlast the predecessor's display window, but cannot extend it.
+        line.slot_available_time = 0.0;
+        line.slot_replaced_time = std::numeric_limits<Seconds>::infinity();
+        if (line.line_in_paragraph >= 2) {
+            auto& previous = result.lines[i - 2];
+            const auto release = std::min(previous.walk_done_time, previous.end_time + config.exit_buffer);
+            line.slot_available_time = std::max(previous.slot_available_time, release);
+            previous.slot_replaced_time = std::max(line.entry_time, line.slot_available_time);
+        }
     }
     return result;
 }
@@ -376,39 +387,25 @@ double line_opacity(
     const auto duration = config.fade_duration > 0.0
         ? config.fade_duration
         : Seconds{0.666};
+    const auto& page = line.paging;
+    const auto entry = page ? line.entry_time : std::max(line.entry_time, line.slot_available_time);
+    const auto end = page ? page->group_end_time : line.end_time;
+    const auto exit = page ? page->display_end_time
+        : std::min(line.end_time + config.exit_buffer, line.slot_replaced_time);
     const bool fade_in = config.fade_mode == FadeMode::every_line
-        || line.first_in_paragraph;
+        || (page ? page->fade_in_paragraph : line.first_in_paragraph);
     const bool fade_out = config.fade_mode == FadeMode::every_line
-        || line.last_in_paragraph;
+        || (page ? page->fade_out_paragraph : line.last_in_paragraph);
     double opacity = 1.0;
-    if (fade_in && time < line.entry_time + duration) {
-        opacity = std::max(0.0, (time - line.entry_time) / duration);
+    if (fade_in && time < entry + duration) {
+        opacity = std::max(0.0, (time - entry) / duration);
     }
-    const auto exit_time = line.end_time + config.exit_buffer;
-    if (fade_out && time > exit_time - duration) {
-        opacity = std::min(opacity, std::max(0.0, (exit_time - time) / duration));
+    const auto out_duration = std::min(duration, exit - end);
+    if (fade_out && out_duration > 0.0 && time > exit - out_duration) {
+        opacity = std::min(opacity, std::max(0.0, (exit - time) / out_duration));
     }
     return clamp01(opacity);
 }
-
-namespace {
-
-double paged_line_opacity(const LyricLine& line, Seconds time, const EngineConfig& config) {
-    if (config.fade_mode == FadeMode::disabled) return 1.0;
-    const auto& paging = *line.paging;
-    const auto duration = config.fade_duration > 0.0 ? config.fade_duration : Seconds{0.666};
-    const bool fade_in = config.fade_mode == FadeMode::every_line || paging.fade_in_paragraph;
-    const bool fade_out = config.fade_mode == FadeMode::every_line || paging.fade_out_paragraph;
-    double opacity = 1.0;
-    if (fade_in && time < line.entry_time + duration) opacity = std::max(0.0, (time - line.entry_time) / duration);
-    const auto out_duration = std::min(duration, paging.display_end_time - paging.group_end_time);
-    if (fade_out && out_duration > 0.0 && time > paging.display_end_time - out_duration) {
-        opacity = std::min(opacity, std::max(0.0, (paging.display_end_time - time) / out_duration));
-    }
-    return clamp01(opacity);
-}
-
-} // namespace
 
 std::array<double, 4> indicator_opacities(
     const LyricLine& line,
@@ -487,8 +484,7 @@ FrameState evaluate_frame(
         state.source_line = selected[slot];
         const auto& line = document.lines[selected[slot]];
         if (line.paging) state.placement = line.paging->placement;
-        state.opacity = line.paging ? paged_line_opacity(line, time, config)
-            : line_opacity(line, time, config);
+        state.opacity = line_opacity(line, time, config);
         state.indicator_visible = config.indicator.enabled
             && line.first_in_paragraph && line.line_in_paragraph == 0;
         state.indicator_opacity = indicator_opacities(line, time, config);

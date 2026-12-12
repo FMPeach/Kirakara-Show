@@ -516,6 +516,53 @@ void pagination_groups_switch_and_queries_are_stateless() {
     expect(!std::ranges::any_of(evaluate_frame(doc, 0.0, config).has_line, [](bool b) { return b; }), "replay queries before first entry are empty");
 }
 
+void legacy_fades_follow_visible_slot_times() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    config.fade_mode = FadeMode::every_line;
+    const auto compare = [&](const std::string& lyrics, double time, std::size_t source,
+                             double expected) {
+        const auto legacy = parse_lrc(lyrics, config).document;
+        const auto paged = parse_lrc("【>LR】\n" + lyrics, config).document;
+        const auto a = evaluate_frame(legacy, time, config);
+        const auto b = evaluate_frame(paged, time, config);
+        const auto* row = visible_source(a, source);
+        const auto* reference = visible_source(b, source);
+        expect(row && reference && !row->placement, "same source visible in legacy and LR");
+        expect_near(row->opacity, expected, "legacy opacity uses actual slot time");
+        expect_near(row->opacity, reference->opacity, "legacy fade matches LR fade");
+    };
+
+    const std::string short_tail = "[00:01:00]A[00:06:00]\n[00:06:20]B[00:07:00]\n"
+        "[00:08:40]C[00:09:00]\n[00:09:00]D[00:10:00]\n";
+    compare(short_tail, 0.0, 0, 0.0);
+    compare(short_tail, 0.333, 1, 0.5);
+    compare(short_tail, 6.0, 0, 1.0);
+    compare(short_tail, 6.2, 0, 0.5);
+    compare(short_tail, 6.4, 2, 0.0);
+    config.fade_mode = FadeMode::paragraph_edges;
+    compare(short_tail, 6.2, 0, 1.0);
+    compare(short_tail, 6.4, 2, 1.0);
+    config.fade_duration = 3.0;
+    compare(short_tail, 9.5, 3, 1.0);
+    compare(short_tail, 11.0, 3, 0.5);
+
+    config.fade_duration = 0.666;
+    config.fade_mode = FadeMode::every_line;
+    const std::string fast = "[00:05:00]A[00:06:00]\n[00:06:00]B[00:06:20]\n"
+        "[00:06:30]C[00:07:50]\n[00:07:50]D[00:09:00]\n";
+    compare(fast, 5.999, 0, 1.0);
+    compare(fast, 6.0, 2, 0.0);
+    compare(fast, 6.333, 2, 0.5);
+    config.indicator.enabled = true;
+    const std::string protected_slot = "[00:05:00]A[00:06:00]\n[00:07:00]B[00:08:00]\n"
+        "[00:09:60]C[00:10:00]\n[00:10:00]D[00:12:00]\n";
+    compare(protected_slot, 6.667, 0, 0.5);
+    compare(protected_slot, 7.333, 2, 0.5);
+    config.fade_mode = FadeMode::disabled;
+    compare(protected_slot, 7.0, 2, 1.0);
+}
+
 void pagination_opacity_uses_group_metadata() {
     EngineConfig config;
     config.indicator.enabled = false;
@@ -592,6 +639,7 @@ int main() {
     parser_local_fallback_preserves_good_pages_and_tail_placement();
     parser_overflow_obeys_explicit_and_temporal_boundaries();
     pagination_groups_switch_and_queries_are_stateless();
+    legacy_fades_follow_visible_slot_times();
     pagination_opacity_uses_group_metadata();
     pagination_exact_events_and_explicit_positions();
     std::cout << "All Kirakara Show timeline tests passed.\n";

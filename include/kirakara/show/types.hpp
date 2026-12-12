@@ -78,6 +78,11 @@ struct LyricLine {
     bool first_in_paragraph{};
     bool last_in_paragraph{};
     std::optional<PagedLine> paging;
+
+    // Neighbouring lines bound legacy fades only. Slot selection still uses
+    // entry_time and walk_done_time.
+    Seconds slot_available_time{};
+    Seconds slot_replaced_time{std::numeric_limits<Seconds>::infinity()};
 };
 
 struct IndicatorStyle {
