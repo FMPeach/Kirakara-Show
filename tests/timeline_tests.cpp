@@ -516,6 +516,33 @@ void pagination_groups_switch_and_queries_are_stateless() {
     expect(!std::ranges::any_of(evaluate_frame(doc, 0.0, config).has_line, [](bool b) { return b; }), "replay queries before first entry are empty");
 }
 
+void pagination_resets_between_paragraphs_and_expands_a_single_row() {
+    EngineConfig config;
+    config.indicator.enabled = false;
+    const std::string first = "【>LCR】\n[00:01:00]A[00:02:00]\n"
+        "[00:02:00]B[00:03:00]\n[00:03:00]C[00:05:00]\n";
+    const auto doc = parse_lrc(first + "【>C】\n[00:15:00]D[00:17:00]\n"
+        "【>LRLR】\n[00:17:50]E[00:18:00]\n[00:18:00]F[00:18:50]\n"
+        "[00:18:50]G[00:19:00]\n[00:19:00]H[00:20:00]\n", config).document;
+    expect_near(doc.lines[0].paging->display_end_time, 5.0, "paragraph ends with a two-row upper group");
+    expect_near(doc.lines[1].paging->display_end_time, 5.0, "upper pair exits together");
+    expect_near(doc.lines[2].paging->display_end_time, 7.0, "bottom row keeps its own tail");
+    expect_near(doc.lines[3].entry_time, 13.0, "new paragraph enters independently");
+
+    const auto expanding = evaluate_frame(doc, 15.5, config);
+    for (std::size_t row = 0; row < 3; ++row) {
+        expect(expanding.has_line[row] && expanding.slots[row].source_line == 4 + row,
+            "1->4 fills all three free rows together");
+    }
+    expect(expanding.has_line[3] && expanding.slots[3].source_line == 3, "old single stays at the bottom");
+    const auto handoff = evaluate_frame(doc, 17.0, config);
+    expect(visible_source(handoff, 7) && !visible_source(handoff, 3), "fourth row replaces the single");
+
+    const auto joined = parse_lrc(first + "【>C】\n[00:06:00]D[00:07:00]\n", config).document;
+    expect_near(joined.lines[0].paging->display_end_time, joined.lines[2].paging->display_end_time,
+        "continuous 3->1 still releases all rows together");
+}
+
 void legacy_fades_follow_visible_slot_times() {
     EngineConfig config;
     config.indicator.enabled = false;
@@ -639,6 +666,7 @@ int main() {
     parser_local_fallback_preserves_good_pages_and_tail_placement();
     parser_overflow_obeys_explicit_and_temporal_boundaries();
     pagination_groups_switch_and_queries_are_stateless();
+    pagination_resets_between_paragraphs_and_expands_a_single_row();
     legacy_fades_follow_visible_slot_times();
     pagination_opacity_uses_group_metadata();
     pagination_exact_events_and_explicit_positions();

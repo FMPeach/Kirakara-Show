@@ -130,12 +130,15 @@ void prepare_pagination(PreparedDocument& document, const EngineConfig& config) 
         if (page.overflow && (page.lines.size() == 2 || page.single_top)) return 3;
         return page.lines.size() == 1 ? 4 : page.lines.size() == 4 ? 2 : 3;
     };
-    const auto transition_split = [&](const LyricPage* from, const LyricPage* to) {
-        if (from && to && to->lines.size() == 4
-                && (from->lines.size() == 2 || from->lines.size() == 3)) {
-            return std::size_t{3};
+    // Only consecutive pages in the same paragraph share a transition split.
+    const auto transition_split = [&](const LyricPage* from, const LyricPage* to)
+            -> std::optional<std::size_t> {
+        if (!from || !to || from->lines.empty() || to->lines.empty()
+                || document.lines[from->lines.back()].paragraph != document.lines[to->lines.front()].paragraph) {
+            return std::nullopt;
         }
-        return page_split(to ? *to : *from);
+        if (from->lines.size() < 4 && to->lines.size() == 4) return 3;
+        return page_split(*to);
     };
     const auto partition = [&](const LyricPage& page, std::size_t split) {
         std::array<std::vector<std::size_t>, 2> parts;
@@ -159,7 +162,8 @@ void prepare_pagination(PreparedDocument& document, const EngineConfig& config) 
     for (std::size_t i = 0; i < document.pages.size(); ++i) {
         const auto& page = document.pages[i];
         const auto* next = i + 1 < document.pages.size() ? &document.pages[i + 1] : nullptr;
-        for (auto& members : partition(page, transition_split(&page, next))) {
+        const auto split = transition_split(&page, next).value_or(page_split(page));
+        for (auto& members : partition(page, split)) {
             if (members.empty()) continue;
             auto end = -std::numeric_limits<Seconds>::infinity();
             bool fade_out = false;
@@ -179,12 +183,13 @@ void prepare_pagination(PreparedDocument& document, const EngineConfig& config) 
         }
     }
 
-    std::array<GroupId, 4> available;
-    available.fill(no_lyric_line);
+    std::array<GroupId, 4> available{};
     for (std::size_t page_index = 0; page_index < document.pages.size(); ++page_index) {
         const auto& page = document.pages[page_index];
         const auto* previous = page_index ? &document.pages[page_index - 1] : nullptr;
-        const auto split = transition_split(previous, &page);
+        const auto transition = transition_split(previous, &page);
+        if (!transition) available.fill(no_lyric_line);
+        const auto split = transition.value_or(page_split(page));
         const auto incoming = partition(page, split);
         std::array<Seconds, 2> entries{};
         std::optional<Seconds> previous_entry;
