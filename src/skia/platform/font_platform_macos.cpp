@@ -168,8 +168,8 @@ std::span<const std::wstring_view> platform_generic_families(
     static constexpr std::array<std::wstring_view, 3> kSerif{
         L"Hiragino Mincho ProN", L"Songti SC", L"Times New Roman",
     };
-    static constexpr std::array<std::wstring_view, 3> kMonospace{
-        L"Menlo", L"Osaka", L"Courier New",
+    static constexpr std::array<std::wstring_view, 4> kMonospace{
+        L"Cascadia Mono", L"Consolas", L"Courier New", L"Menlo",
     };
     if (generic_family == L"sans-serif" || generic_family == L"system-ui") {
         return kSansSerif;
