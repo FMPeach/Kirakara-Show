@@ -947,9 +947,39 @@ if(KIRAKARA_BUILD_SKIA)
         message(FATAL_ERROR "Skia not found; install skia/unofficial-skia CMake package or set both KIRAKARA_SKIA_INCLUDE_DIR and KIRAKARA_SKIA_LIBRARY")
     endif()
 
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/wifi.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/smartphone.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/ethernet-port.svg")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/wifi.svg" KIRAKARA_SKIA_HUD_WIFI_SVG)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/smartphone.svg" KIRAKARA_SKIA_HUD_PHONE_SVG)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/ethernet-port.svg" KIRAKARA_SKIA_HUD_ETHERNET_SVG)
+    foreach(_svg KIRAKARA_SKIA_HUD_WIFI_SVG KIRAKARA_SKIA_HUD_PHONE_SVG KIRAKARA_SKIA_HUD_ETHERNET_SVG)
+        string(REPLACE "currentColor" "#f8fafc" ${_svg} "${${_svg}}")
+    endforeach()
+    foreach(_icon play pause rotate-ccw skip-forward audio-lines mic volume-1 volume-2)
+        set(_file "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/${_icon}.svg")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_file}")
+        file(READ "${_file}" _svg)
+        string(TOUPPER "${_icon}" _name)
+        string(REPLACE "-" "_" _name "${_name}")
+        if(_icon STREQUAL "pause" OR _icon STREQUAL "skip-forward")
+            set(_color "#f59e0b")
+        else()
+            set(_color "#06b6d4")
+        endif()
+        string(REPLACE "currentColor" "${_color}" _svg "${_svg}")
+        string(REPLACE "stroke-width=\"2\"" "stroke-width=\"2.4\"" _svg "${_svg}")
+        set(KIRAKARA_SKIA_HUD_${_name}_SVG "${_svg}")
+    endforeach()
+    configure_file(src/skia/hud_svg_data.h.in generated/skia_hud_svg_data.h @ONLY)
+
     add_library(kirakara_show_skia
         ${_kirakara_skia_platform_sources}
         src/skia/font_resolver.cpp
+        src/skia/hud_controller.cpp
+        src/skia/hud_icons.cpp
+        src/skia/hud_renderer.cpp
         src/skia/lyric_renderer.cpp
         src/skia/song_title_renderer.cpp
     )
@@ -959,7 +989,9 @@ if(KIRAKARA_BUILD_SKIA)
     target_include_directories(kirakara_show_skia
         PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-            $<INSTALL_INTERFACE:include>)
+            $<INSTALL_INTERFACE:include>
+        PRIVATE
+            "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(kirakara_show_skia
         PUBLIC Kirakara::Show
         PRIVATE ${_kirakara_skia_platform_libs})

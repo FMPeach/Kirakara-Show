@@ -32,21 +32,23 @@
 #include <array>
 #include <concepts>
 #include <optional>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace kirakara::show::skia::detail {
 
 inline sk_sp<SkShader> make_linear_gradient(
         const std::array<SkPoint, 2>& pts,
-        const std::array<SkColor, 4>& colors,
-        const std::array<SkScalar, 4>& stops) {
+        std::span<const SkColor> colors,
+        std::span<const SkScalar> stops) {
+    if (colors.empty() || colors.size() != stops.size()) return nullptr;
 #if KIRAKARA_SKIA_HAS_GRADIENT_V2
-    const std::array<SkColor4f, 4> colors4f{
-        SkColor4f::FromColor(colors[0]),
-        SkColor4f::FromColor(colors[1]),
-        SkColor4f::FromColor(colors[2]),
-        SkColor4f::FromColor(colors[3]),
-    };
+    std::vector<SkColor4f> colors4f;
+    colors4f.reserve(colors.size());
+    for (const SkColor color : colors) {
+        colors4f.push_back(SkColor4f::FromColor(color));
+    }
     const SkGradient::Colors grad_colors(
         SkSpan<const SkColor4f>(colors4f.data(), colors4f.size()),
         SkSpan<const float>(stops.data(), stops.size()),
@@ -57,8 +59,19 @@ inline sk_sp<SkShader> make_linear_gradient(
         nullptr);
 #else
     return SkGradientShader::MakeLinear(
-        pts.data(), colors.data(), stops.data(), 4, SkTileMode::kClamp);
+        pts.data(), colors.data(), stops.data(),
+        static_cast<int>(colors.size()), SkTileMode::kClamp);
 #endif
+}
+
+inline sk_sp<SkShader> make_linear_gradient(
+        const std::array<SkPoint, 2>& pts,
+        const std::array<SkColor, 4>& colors,
+        const std::array<SkScalar, 4>& stops) {
+    return make_linear_gradient(
+        pts,
+        std::span<const SkColor>(colors.data(), colors.size()),
+        std::span<const SkScalar>(stops.data(), stops.size()));
 }
 
 template <typename Font = SkFont>
