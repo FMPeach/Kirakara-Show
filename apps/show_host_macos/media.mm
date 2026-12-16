@@ -12,6 +12,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,7 +55,68 @@ struct CallbackState {
     std::atomic<std::uint64_t> completed_secondary_seek_generation{0};
 };
 
+struct CastSamples {
+    static constexpr int rate = 48000;
+    struct Sample {
+        int64_t time{-1};
+        float left{}, right{};
+    };
+    std::array<Sample, rate> ring;
+    std::mutex mutex;
+    int64_t cursor{-1};
+    std::atomic<bool> enabled{};
+
+    void capture(const AudioBufferList& buffers, CMItemCount frames,
+                 const AudioStreamBasicDescription& format, CMTime start) {
+        if (!enabled.load() || !CMTIME_IS_NUMERIC(start) || !buffers.mNumberBuffers) return;
+        std::unique_lock lock(mutex, std::try_to_lock);
+        if (!lock) return;
+        const bool planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved;
+        const auto channels = format.mChannelsPerFrame;
+        const unsigned stride = planar ? 1 : channels;
+        const auto& first = buffers.mBuffers[0];
+        const auto& second = buffers.mBuffers[planar && buffers.mNumberBuffers > 1 ? 1 : 0];
+        if (!first.mData || !second.mData ||
+            std::min(first.mDataByteSize, second.mDataByteSize) < frames * stride * sizeof(float)) return;
+        const auto* left = static_cast<const float*>(first.mData);
+        const auto* right = static_cast<const float*>(second.mData) + (stride > 1 ? 1 : 0);
+        const double begin = CMTimeGetSeconds(start) * rate;
+        const double step = format.mSampleRate / rate;
+        const auto end = std::llround(begin + frames / step);
+        for (auto t = std::max(0LL, std::llround(begin)); t < end; ++t) {
+            const double index = std::clamp((t - begin) * step, 0.0, double(frames - 1));
+            const auto base = static_cast<CMItemCount>(index);
+            const auto next = std::min(base + 1, frames - 1);
+            auto interpolate = [&](const float* data) {
+                const float value = data[base * stride];
+                return value + float(index - base) * (data[next * stride] - value);
+            };
+            ring[t % rate] = {t, interpolate(left), interpolate(right)};
+        }
+    }
+
+    void reset() {
+        std::lock_guard lock(mutex);
+        cursor = -1;
+        for (auto& sample : ring) sample.time = -1;
+    }
+
+    void read(double position, float gain, float* output, unsigned frames) {
+        std::lock_guard lock(mutex);
+        const auto now = std::max(0LL, std::llround(position * rate));
+        if (cursor < 0 || std::abs(now - cursor) > rate / 15) cursor = now;
+        for (unsigned i = 0; i < frames; ++i, ++cursor) {
+            const auto& sample = ring[cursor % rate];
+            if (sample.time == cursor) {
+                output[2 * i] = sample.left * gain;
+                output[2 * i + 1] = sample.right * gain;
+            }
+        }
+    }
+};
+
 struct AudioTapSharedState {
+    CastSamples cast;
     std::atomic<int> key{};
     std::atomic<int> active_track{kTrackVocal};
     std::atomic<std::uint64_t> reset_generation{0};
@@ -304,6 +367,9 @@ void tap_process(MTAudioProcessingTapRef tap, CMItemCount requested,
         zero_buffer_list(buffers, *frames, ctx->format);
     }
     ctx->was_active = active;
+    if (active && ctx->capacity >= *frames) {
+        ctx->shared->cast.capture(*buffers, *frames, ctx->format, range.start);
+    }
 }
 
 AVMutableAudioMixInputParameters* make_tap_input_params(
@@ -731,7 +797,7 @@ struct Media::Impl {
     }
 
     void apply_volume_and_mute() {
-        const float gain = static_cast<float>(std::clamp(volume_percent, 0, 100)) / 100.0f;
+        const float gain = tap_state->cast.enabled ? 0.0f : volume_percent / 100.0f;
         if (has_separate_audio) {
             if (video_player) {
                 video_player.muted = YES;
@@ -1146,7 +1212,7 @@ struct Media::Impl {
                         audio_item = [AVPlayerItem playerItemWithAsset:vocal_prep.asset];
                         if (v_track) {
                             if (AVMutableAudioMixInputParameters* p0 =
-                                    make_tap_input_params(v_track, tap_state, -1)) {
+                                    make_tap_input_params(v_track, tap_state, kTrackVocal)) {
                                 AVMutableAudioMix* mix = [AVMutableAudioMix audioMix];
                                 mix.inputParameters = @[p0];
                                 audio_item.audioMix = mix;
@@ -1161,7 +1227,7 @@ struct Media::Impl {
                         secondary_audio_item = [AVPlayerItem playerItemWithAsset:accomp_prep.asset];
                         if (a_track) {
                             if (AVMutableAudioMixInputParameters* p1 =
-                                    make_tap_input_params(a_track, tap_state, -1)) {
+                                    make_tap_input_params(a_track, tap_state, kTrackAccompaniment)) {
                                 AVMutableAudioMix* mix = [AVMutableAudioMix audioMix];
                                 mix.inputParameters = @[p1];
                                 secondary_audio_item.audioMix = mix;
@@ -1599,7 +1665,22 @@ void Media::pause() {
 }
 
 void Media::seek(double seconds) {
-    if (impl_) impl_->seek(seconds);
+    if (!impl_) return;
+    impl_->tap_state->cast.reset();
+    impl_->seek(seconds);
+}
+
+void Media::set_casting(bool enabled) {
+    if (!impl_) return;
+    auto& samples = impl_->tap_state->cast;
+    samples.enabled = enabled;
+    samples.reset();
+    impl_->apply_volume_and_mute();
+}
+
+void Media::read_cast_audio(float* stereo, unsigned frames) {
+    if (!impl_ || !impl_->wants_playing || impl_->is_master_seek_in_flight() || buffering()) return;
+    impl_->tap_state->cast.read(position(), impl_->volume_percent / 100.0f, stereo, frames);
 }
 
 void Media::set_volume(int percent) {

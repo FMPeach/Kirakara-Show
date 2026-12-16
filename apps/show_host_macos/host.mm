@@ -1,4 +1,5 @@
 #include "audience.hpp"
+#include "cast.hpp"
 #include "media.hpp"
 #include "stage.hpp"
 #include "../show_host_shared/playback.hpp"
@@ -104,6 +105,7 @@ struct Host {
     std::shared_ptr<Stage> idle = std::make_shared<Stage>();
     std::shared_ptr<Stage> stage = idle;
     std::unique_ptr<Audience> audience;
+    std::unique_ptr<Cast> cast;
     Buffer video, background;
     skia::HudState hud;
     skia::HudActionEvent action;
@@ -136,6 +138,7 @@ struct Host {
         hold_previous = seamless && video.pixels && next->media->width() > 0;
         video.reset();
         playback.replace(next->media);
+        if (cast) playback.media->set_casting(true);
         stage = std::move(next->stage);
         return true;
     }
@@ -243,12 +246,49 @@ void show_host_destroy(void* handle) {
         if (!node) return;
         h = std::move(node.mapped());
     }
+    std::unique_ptr<Cast> cast;
     std::lock_guard lock(h->mutex);
     h->closed = true;
+    cast = std::move(h->cast);
     h->callback = nullptr;
     nw_path_monitor_cancel(h->monitor);
     h->audience->set_visible(false);
     h->playback.stop();
+}
+
+bool show_host_start_cast_stream(void* handle, uint16_t port) {
+    auto host = lookup(handle);
+    if (!host) return false;
+    std::weak_ptr<Host> weak = host;
+    auto render = [weak]() -> CVPixelBufferRef {
+        auto current = weak.lock();
+        return current ? current->render(true) : nullptr;
+    };
+    auto audio = [weak](float* samples, unsigned frames) {
+        if (auto current = weak.lock()) {
+            std::lock_guard lock(current->mutex);
+            if (auto media = current->playback.media) media->read_cast_audio(samples, frames);
+        }
+    };
+    auto cast = std::make_unique<Cast>();
+    std::lock_guard lock(host->mutex);
+    if (host->closed) return false;
+    if (host->cast) return host->cast->port() && (!port || host->cast->port() == port);
+    if (!cast->start(port, std::move(render), std::move(audio))) return false;
+    host->cast = std::move(cast);
+    if (host->playback.media) host->playback.media->set_casting(true);
+    return true;
+}
+
+uint16_t show_host_get_cast_stream_port(void* handle) {
+    return access_host(handle, [](Host& h) -> uint16_t { return h.cast ? h.cast->port() : 0; });
+}
+
+void show_host_stop_cast_stream(void* handle) {
+    access_host(handle, [](Host& h) {
+        if (h.cast && h.playback.media) h.playback.media->set_casting(false);
+        return std::move(h.cast);
+    });
 }
 
 bool show_host_load_with_options(void* handle, Text video, Text lyric, Text vocal,

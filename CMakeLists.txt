@@ -1050,7 +1050,12 @@ if(KIRAKARA_BUILD_SKIA)
         endif()
         if(KIRAKARA_BUILD_MACOS_HOST)
             add_library(kirakara_host SHARED
+                apps/show_host/cast/aac_adts_packetizer.cpp
+                apps/show_host/cast/mpeg_ts_muxer.cpp
                 apps/show_host_macos/audience.mm
+                apps/show_host_macos/cast.mm
+                apps/show_host_macos/cast_http.cpp
+                apps/show_host_macos/cast_video.mm
                 apps/show_host_macos/host.mm
                 apps/show_host_macos/media.mm
                 apps/show_host_macos/stage.mm)
@@ -1058,7 +1063,8 @@ if(KIRAKARA_BUILD_SKIA)
             target_link_libraries(kirakara_host PRIVATE kirakara_macos_render
                 "-framework AVFoundation" "-framework AudioToolbox"
                 "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
-                "-framework Network" "-framework MediaToolbox" "-framework CoreImage")
+                "-framework Network" "-framework MediaToolbox" "-framework CoreImage"
+                "-framework VideoToolbox")
         endif()
     endif()
 endif()

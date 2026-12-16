@@ -27,6 +27,8 @@ public:
     void set_volume(int percent);
     void set_key(int semitones);
     bool set_track(int index);
+    void set_casting(bool enabled);
+    void read_cast_audio(float* stereo, unsigned frames);
 
     double position() const;
     double duration() const;
