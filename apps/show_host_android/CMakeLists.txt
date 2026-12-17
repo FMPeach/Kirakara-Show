@@ -34,6 +34,15 @@ foreach(lib skshaper skunicode_icu skunicode_core skia)
 endforeach()
 target_link_libraries(android_stage PUBLIC EGL GLESv3 android log z)
 
+add_library(kirakara_host SHARED
+    host/bridge.cpp
+    stage/frame_loop.cpp
+    stage/graphics.cpp
+    media/video.cpp)
+target_link_libraries(kirakara_host PRIVATE android_stage mediandk)
+target_compile_options(kirakara_host PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_link_options(kirakara_host PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
+
 option(KIRAKARA_ANDROID_CHECKS "Build adb test binaries" OFF)
 if(KIRAKARA_ANDROID_CHECKS)
     add_executable(show_android_frame "${show_root}/tests/android_frame_tests.cpp")

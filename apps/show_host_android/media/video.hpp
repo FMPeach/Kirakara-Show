@@ -1,0 +1,33 @@
+#pragma once
+
+#include <android/native_window.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+
+namespace kirakara::show::android {
+
+// Holds at most one future output. Only the latest due frame is released for display.
+class Video {
+public:
+    Video() = default;
+    Video(const Video&) = delete;
+    Video& operator=(const Video&) = delete;
+    ~Video();
+    bool open(const char* path, ANativeWindow* output);
+    bool advance(int64_t positionUs, bool first);
+    bool seek(int64_t positionUs);
+
+    int width{}, height{}, rotation{};
+    int64_t durationUs{}, displayedUs{-1};
+    bool ended{}, failed{};
+
+private:
+    bool feed();
+    AMediaExtractor* reader_{};
+    AMediaCodec* codec_{};
+    bool inputEnd_{}, started_{};
+    ssize_t held_{-1};
+    AMediaCodecBufferInfo info_{};
+};
+
+} // namespace kirakara::show::android
