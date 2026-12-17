@@ -1,6 +1,7 @@
 #include "graphics.hpp"
 
 #include <android/surface_texture_jni.h>
+#include <string_view>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -54,11 +55,15 @@ Graphics::Graphics(JNIEnv* env) : env_(env) {}
 bool Graphics::init(jclass inputClass) {
     display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (!eglInitialize(display_, nullptr, nullptr)) return false;
-    const EGLint attrs[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+    EGLint attrs[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_STENCIL_SIZE, 8,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_RECORDABLE_ANDROID, EGL_TRUE, EGL_NONE };
     EGLint count{};
-    if (!eglChooseConfig(display_, attrs, &config_, 1, &count) || !count) return false;
+    if (!eglChooseConfig(display_, attrs, &config_, 1, &count) || !count) {
+        attrs[std::size(attrs) - 3] = EGL_NONE;
+        if (!eglChooseConfig(display_, attrs, &config_, 1, &count) || !count) return false;
+    }
     const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
     context_ = eglCreateContext(display_, config_, EGL_NO_CONTEXT, ctx);
     const EGLint pbuffer[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
@@ -124,8 +129,8 @@ bool Graphics::bind(ANativeWindow* target) {
     return !!skia_->surface;
 }
 
-bool Graphics::sample() {
-    if (!env_->CallBooleanMethod(input_, take_)) return false;
+bool Graphics::sample(bool pending) {
+    if (!env_->CallBooleanMethod(input_, take_) && !pending) return false;
     if (ASurfaceTexture_updateTexImage(st_) != 0) return false;
     ASurfaceTexture_getTransformMatrix(st_, transform_);
     timestamp = ASurfaceTexture_getTimestamp(st_);
@@ -159,6 +164,14 @@ SkCanvas* Graphics::begin(int w, int h, int rotation) {
     }
     skia_->context->resetContext();
     return skia_->surface->getCanvas();
+}
+
+bool Graphics::canEncode() const {
+    EGLint recordable{};
+    const auto* extensions = eglQueryString(display_, EGL_EXTENSIONS);
+    return extensions && std::string_view(extensions).find("EGL_ANDROID_presentation_time") !=
+            std::string_view::npos && eglGetProcAddress("eglPresentationTimeANDROID") &&
+        eglGetConfigAttrib(display_, config_, EGL_RECORDABLE_ANDROID, &recordable) && recordable;
 }
 
 bool Graphics::present(int64_t pts) {

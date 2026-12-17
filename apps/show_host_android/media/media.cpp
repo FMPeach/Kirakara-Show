@@ -92,7 +92,12 @@ bool Media::advance(Graphics& output) {
         }
     }
     if (video_) {
-        const bool newFrame = output.sample();
+        // The frame-available bit may cover both the last picture before a
+        // flush and the first one after. Retry the latch on the next vsync
+        // while the old picture is still current; never advance on that image.
+        const bool pending = !ready_ && video_->displayedUs >= 0 &&
+            output.timestamp >= 0 && output.timestamp != video_->displayedUs * 1000;
+        const bool newFrame = output.sample(pending);
         if (newFrame && video_->displayedUs >= 0 && output.timestamp == video_->displayedUs * 1000)
             ready_ = true;
         if (ready_ || video_->displayedUs < 0) {
@@ -119,12 +124,14 @@ bool Media::advance(Graphics& output) {
     return ready_;
 }
 
-bool Media::draw(Graphics& output, double offset) {
+bool Media::draw(Graphics& output, double offset, const skia::HudLayers* hud) {
     auto* canvas = video_ ? output.begin(video_->width, video_->height, video_->rotation)
                           : output.begin(0, 0, 0);
     if (!canvas) return false;
-    return !stage_ || stage_->draw(canvas, output.width(), output.height(),
-        std::max(0., position_ + offset));
+    if (hud && !skia::draw_hud_below_program(canvas, *hud)) return false;
+    if (stage_ && !stage_->draw(canvas, output.width(), output.height(),
+            std::max(0., position_ + offset))) return false;
+    return !hud || skia::draw_hud_above_program(canvas, *hud);
 }
 
 void Media::presented() {

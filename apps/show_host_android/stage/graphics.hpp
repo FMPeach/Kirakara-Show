@@ -19,7 +19,8 @@ public:
     Graphics& operator=(const Graphics&) = delete;
     bool init(jclass inputClass);
     bool bind(ANativeWindow* window);
-    bool sample();
+    bool sample(bool pending = false);
+    bool canEncode() const;
     SkCanvas* begin(int videoWidth, int videoHeight, int rotation);
     bool present(int64_t encoderPtsNs = -1);
     ANativeWindow* decoderTarget() const { return decoder_; }

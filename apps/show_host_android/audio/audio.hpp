@@ -23,6 +23,8 @@ public:
     void running(bool run);
     void seek(int64_t frame);
     bool track(int index);
+    void setCasting(bool active);
+    void pullCast(Stereo* output, int count);
     void volume(int value) { volume_.store(value, std::memory_order_relaxed); }
     void key(int value) { key_.store(value, std::memory_order_relaxed); }
     int64_t durationFrames() const { return limit_.load(); }
@@ -49,6 +51,7 @@ private:
     std::atomic<int64_t> originRequest_{}, limit_, position_{};
     std::atomic<uint64_t> requested_{1}, applied_{};
     std::atomic<bool> primed_{}, ended_{}, failed_{}, measured_{};
+    std::atomic<bool> wantCast_{}, cast_{};
     const bool videoMaster_, available_[2];
     AAudioStream* stream_{};
     Mixer mixer_;

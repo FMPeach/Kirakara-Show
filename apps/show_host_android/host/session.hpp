@@ -3,6 +3,8 @@
 #include "../stage/frame_loop.hpp"
 #include "../media/media.hpp"
 #include "../media/standby.hpp"
+#include "../cast/cast.hpp"
+#include "../overlay/audience.hpp"
 #include <include/core/SkImage.h>
 
 namespace kirakara::show::android {
@@ -24,6 +26,10 @@ public:
     void setOffset(double value);
     bool setTrack(int track);
     bool setIdle(std::string path);
+    bool startCast(uint16_t port);
+    void stopCast();
+    void hud(std::function<void(Audience&)> update);
+    std::atomic<uint16_t> castPort{};
 
     // Pollers never touch MediaCodec, AAudio or GL.
     std::atomic<double> position{}, duration{};
@@ -33,9 +39,11 @@ public:
 private:
     bool init(JNIEnv*);
     void schedule();
-    void tick();
+    void tick(int64_t vsyncNs);
     void update();
     void clearFrame();
+    void restorePreview();
+    bool drawIdle(const skia::HudLayers* hud);
 
     std::atomic<uint64_t> requested_{};
     std::atomic<bool> closed_{};
@@ -43,6 +51,12 @@ private:
     Standby standby_;
     int64_t surfaceGeneration_{};
     bool attached_{};
+    ANativeWindow* preview_{};
+    std::atomic<uint64_t> castRevision_{};
+    std::unique_ptr<Cast> cast_;
+    int64_t lastImageNs_{};
+    Audience audience_;
+    std::unique_ptr<AudienceRenderer> hud_;
     host::Playback<Media> playback_;
     sk_sp<SkImage> idle_;
     std::unique_ptr<Graphics> graphics_;

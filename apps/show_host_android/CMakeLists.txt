@@ -50,6 +50,12 @@ add_library(kirakara_host SHARED
     media/media.cpp
     host/session.cpp
     host/host.cpp)
+target_sources(kirakara_host PRIVATE
+    cast/cast_http.cpp
+    cast/cast.cpp
+    ../show_host/cast/aac_adts_packetizer.cpp
+    ../show_host/cast/mpeg_ts_muxer.cpp
+    ../show_host/cast/mpeg_ts_stream_buffer.cpp)
 target_link_libraries(kirakara_host PRIVATE android_stage android_media)
 target_compile_options(kirakara_host PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_link_options(kirakara_host PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")

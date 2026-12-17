@@ -26,6 +26,27 @@ void Audio::running(bool run) {
     if (running_.exchange(run) != run) wake_.notify_one();
 }
 
+void Audio::setCasting(bool active) {
+    if (wantCast_.exchange(active) != active) seek(clock().frames);
+}
+
+// Called on the same thread as seek / route changes. The worker hands off
+// the single consumer token only after the AAudio callback has retired.
+void Audio::pullCast(Stereo* out, int n) {
+    if (!wantCast_ || !cast_ || !running_ || applied_ != requested_ || !primed_) return;
+    const auto begin = read_.load(std::memory_order_relaxed);
+    const auto count = std::min<int64_t>(n, written_.load(std::memory_order_acquire) - begin);
+    const float gain = volume_ * .01f;
+    for (int i = 0; i < count; ++i) {
+        const auto sample = ring_[(begin + i) % capacity];
+        out[i] = {sample.left * gain, sample.right * gain};
+    }
+    position_ = origin_ + begin + count;
+    read_.store(begin + count, std::memory_order_release);
+    if (drained_ && begin + count == written_) ended_ = true;
+    wake_.notify_one();
+}
+
 void Audio::seek(int64_t frame) {
     originRequest_ = frame;
     ++requested_;
@@ -150,8 +171,10 @@ void Audio::worker() {
             closeDevice();
             reset(epoch != applied_ ? originRequest_.load() : position_.load());
             started = false;
+            cast_ = wantCast_.load();
             applied_ = epoch;
         }
+        const bool streaming = cast_;
         if (started && (!running_ || ended_)) {
             // Some routes discard hundreds of ms of submitted audio on pause.
             // Resume those from the last presentation point, not the write head.
@@ -164,7 +187,7 @@ void Audio::worker() {
             started = false;
         }
         if (started) measure();
-        if (!started && primed_ && running_ && !ended_) {
+        if (!streaming && !started && primed_ && running_ && !ended_) {
             if (!stream_ && !openDevice()) { failed_ = true; break; }
             if (AAudioStream_requestStart(stream_) != AAUDIO_OK) {
                 disconnected_ = true;
@@ -178,9 +201,10 @@ void Audio::worker() {
             continue;
         }
         std::unique_lock lock(mutex_);
-        wake_.wait_for(lock, started ? 5ms : 100ms, [&] {
+        wake_.wait_for(lock, started ? 5ms : streaming ? 30ms : 100ms, [&] {
             return closing_ || requested_ != epoch || disconnected_ ||
-                (started != (running_ && !ended_));
+                (!drained_ && written_ - read_ <= capacity - blockFrames) ||
+                (!streaming && started != (running_ && !ended_));
         });
     }
     closeDevice();

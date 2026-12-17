@@ -13,9 +13,16 @@ void Session::close() {
     if (closed_.exchange(true)) return;
     standby_.clear();
     ++requested_;
+    ++castRevision_;
     loop_.sync([this](JNIEnv*) {
         loop_.animate({});
         playback_.stop();
+        if (cast_) graphics_->bind(nullptr);
+        castPort = 0;
+        cast_.reset();
+        hud_.reset();
+        if (preview_) ANativeWindow_release(preview_);
+        preview_ = nullptr;
         graphics_.reset();
         attached_ = false;
     });
@@ -36,6 +43,10 @@ bool Session::surface(ANativeWindow* window, int64_t generation) {
                 (window && generation < surfaceGeneration_)) return;
         if (!init(env)) return;
         surfaceGeneration_ = generation;
+        if (window) ANativeWindow_acquire(window);
+        if (preview_) ANativeWindow_release(preview_);
+        preview_ = window;
+        if (cast_) { ok = true; return; }
         ok = graphics_->bind(window);
         attached_ = ok && window;
         if (attached_) {
@@ -44,6 +55,61 @@ bool Session::surface(ANativeWindow* window, int64_t generation) {
         }
     });
     return ok;
+}
+
+bool Session::startCast(uint16_t port) {
+    if (closed_ || castPort) return false;
+    const auto revision = ++castRevision_;
+    // Codec negotiation and listening happen on the App load isolate while
+    // playback is still local. Only the surface hand-off needs the GL thread.
+    for (const int width : {1920, 1280}) {
+        auto output = std::make_unique<Cast>();
+        if (!output->open(port, width, width * 9 / 16)) continue;
+        bool accepted = false;
+        loop_.sync([&](JNIEnv* env) {
+            if (closed_ || revision != castRevision_ || cast_ || !init(env) || !graphics_->canEncode()) return;
+            auto hud = std::make_unique<AudienceRenderer>();
+            if (!hud->init() || output->failed) return;
+            if (!graphics_->bind(output->surface())) {
+                attached_ = graphics_->bind(preview_) && preview_;
+                if (attached_ && !playback_.media) clearFrame();
+                return;
+            }
+            attached_ = false;
+            hud_ = std::move(hud);
+            cast_ = std::move(output);
+            lastImageNs_ = -1;
+            if (playback_.media) playback_.media->setCasting(true);
+            castPort = cast_->port();
+            accepted = true;
+            schedule();
+        });
+        if (accepted) return true;
+        if (revision != castRevision_ || closed_) break;
+    }
+    return false;
+}
+
+void Session::restorePreview() {
+    if (!cast_) return;
+    if (playback_.media) playback_.media->setCasting(false);
+    attached_ = graphics_->bind(preview_) && preview_;
+    hud_.reset();
+    cast_.reset();
+    castPort = 0;
+    if (playback_.media) schedule();
+    else { loop_.animate({}); clearFrame(); }
+}
+
+void Session::stopCast() {
+    ++castRevision_;
+    loop_.sync([this](JNIEnv*) { restorePreview(); });
+}
+
+void Session::hud(std::function<void(Audience&)> update) {
+    loop_.post([this, change = std::move(update)](JNIEnv*) {
+        if (!closed_) change(audience_);
+    });
 }
 
 bool Session::prepare(host::Program source) {
@@ -68,7 +134,7 @@ bool Session::load(host::Program source, bool seamless) {
     loop_.sync([&](JNIEnv* env) {
         if (closed_ || request != requested_ || !init(env)) return;
         auto next = std::make_shared<Media>();
-        loop_.animate({});
+        if (!cast_) loop_.animate({});
         playback_.stop(); // only one hardware decoder may target the external texture
         playback_.generation = request;
         tracks_ = prepared->available;
@@ -78,7 +144,8 @@ bool Session::load(host::Program source, bool seamless) {
             update();
             return;
         }
-        if (!seamless && attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
+        if (cast_) next->setCasting(true);
+        else if (!seamless && attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
         playback_.replace(std::move(next));
         failed = false;
         update();
@@ -89,12 +156,17 @@ bool Session::load(host::Program source, bool seamless) {
 }
 
 void Session::clearFrame() {
-    if (!attached_) return;
+    if (cast_ || !attached_) return;
+    if (drawIdle(nullptr)) graphics_->present();
+}
+
+bool Session::drawIdle(const skia::HudLayers* hud) {
     auto* canvas = graphics_->begin(0, 0, 0);
-    if (!canvas) return;
+    if (!canvas) return false;
     if (idle_) canvas->drawImageRect(idle_.get(), SkRect::MakeWH(graphics_->width(), graphics_->height()),
         SkSamplingOptions(SkFilterMode::kLinear), nullptr);
-    graphics_->present();
+    return !hud || (skia::draw_hud_below_program(canvas, *hud) &&
+                    skia::draw_hud_above_program(canvas, *hud));
 }
 
 bool Session::setIdle(std::string path) {
@@ -123,14 +195,34 @@ bool Session::setIdle(std::string path) {
 }
 
 void Session::schedule() {
-    if (!closed_ && playback_.media) loop_.animate([this](int64_t) { tick(); });
+    if (!closed_ && (cast_ || playback_.media)) loop_.animate([this](int64_t ns) { tick(ns); });
 }
 
-void Session::tick() {
+void Session::tick(int64_t vsyncNs) {
     auto* media = playback_.media.get();
-    if (!media || closed_) { loop_.animate({}); return; }
-    if (media->advance(*graphics_)) {
-        if (attached_ && (!media->draw(*graphics_, playback_.offset) || !graphics_->present())) {
+    if (closed_ || (!media && !cast_)) { loop_.animate({}); return; }
+    if (cast_ && cast_->failed) { restorePreview(); return; }
+    if (cast_ && !cast_->due(vsyncNs)) return;
+    const bool ready = media && media->advance(*graphics_);
+    if (cast_) {
+        // Pause and empty queue still produce pictures, silence and PCR.
+        // A short decoder switch can hold the previous picture. For a stalled
+        // source keep sending idle pictures so even a new receiver gets IDRs.
+        if (ready || !media || media->failed() || lastImageNs_ < 0 ||
+                vsyncNs - lastImageNs_ >= 60000000) {
+            const auto layers = hud_->render(audience_, graphics_->width(), graphics_->height(),
+                {playback_.instance, playback_.discontinuity, media ? media->position() : 0.,
+                 media ? media->duration() : 0., Audience::seconds(), ready,
+                 ready && playback_.state == host::State::playing && !media->waiting(), ready, false});
+            const bool drawn = ready ? media->draw(*graphics_, playback_.offset, &layers) : drawIdle(&layers);
+            if (!drawn || !graphics_->present(cast_->timestampNs())) { restorePreview(); return; }
+            lastImageNs_ = ready ? vsyncNs : -1;
+        }
+        if (ready) media->presented();
+        if (!cast_->submitAudio(ready ? media : nullptr)) { restorePreview(); return; }
+        if (!media) return;
+    } else if (ready) {
+        if (attached_ && (!media->draw(*graphics_, playback_.offset, nullptr) || !graphics_->present())) {
             graphics_->bind(nullptr);
             attached_ = false;
         }
@@ -141,7 +233,7 @@ void Session::tick() {
         playback_.state = host::State::stopped;
     }
     update();
-    if (failed || (media->ready() && playback_.state != host::State::playing)) loop_.animate({});
+    if (!cast_ && (failed || (media->ready() && playback_.state != host::State::playing))) loop_.animate({});
 }
 
 void Session::update() {
@@ -171,7 +263,7 @@ void Session::stop() {
     ++requested_;
     standby_.clear();
     loop_.post([this](JNIEnv*) {
-        loop_.animate({});
+        if (!cast_) loop_.animate({});
         playback_.stop();
         failed = false;
         tracks_ = 0;

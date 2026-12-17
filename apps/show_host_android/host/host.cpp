@@ -6,21 +6,66 @@ namespace {
 
 using Text = const char16_t*;
 using Handle = void*;
+struct QueueItem {
+    Text title, artist;
+};
+
+struct HudInput {
+    uint32_t size, abi, flags, count;
+    uint64_t revision;
+    Text network;
+    const QueueItem* queue;
+    Text title, artist;
+};
+
+struct QrInput {
+    uint32_t size, abi;
+    uint64_t revision;
+    uint32_t pixels, modules;
+    const uint8_t* png;
+    uint32_t length, reserved;
+};
+
+struct Asset {
+    uint32_t size, reserved;
+    uint64_t revision;
+    Text key, path;
+};
+
+struct Overlay {
+    uint32_t size, flags;
+    uint64_t revision;
+    Text payload;
+    Asset qr;
+    Text announcement;
+    Asset decoration;
+};
+static_assert(sizeof(HudInput) == 56 && sizeof(QrInput) == 40 && sizeof(Overlay) == 96);
 static_assert(sizeof(bool) == 1 && sizeof(int) == 4 && sizeof(Handle) == 8);
 
 std::shared_ptr<Session> session(Handle handle) {
     return std::dynamic_pointer_cast<Session>(find(reinterpret_cast<intptr_t>(handle)));
 }
 
-std::string utf8(Text text) {
-    SkString result;
+template<class Emit> void decode(Text text, Emit emit) {
     while (text && *text) {
         uint32_t code = *text++;
         if (code >= 0xd800 && code < 0xdc00 && *text >= 0xdc00 && *text < 0xe000) {
             code = 0x10000 + ((code - 0xd800) << 10) + (*text++ - 0xdc00);
         } else if (code >= 0xd800 && code < 0xe000) code = 0xfffd;
-        result.appendUnichar(code);
+        emit(code);
     }
+}
+
+std::wstring wide(Text text) {
+    std::wstring result;
+    decode(text, [&](uint32_t code) { result.push_back(static_cast<wchar_t>(code)); });
+    return result;
+}
+
+std::string utf8(Text text) {
+    SkString result;
+    decode(text, [&](uint32_t code) { result.appendUnichar(code); });
     return {result.c_str(), result.size()};
 }
 
@@ -38,6 +83,76 @@ HOST_API void show_host_destroy(Handle handle) {
 
 HOST_API void Java_moe_kirakara_app_NativeStage_retire(JNIEnv*, jobject, jlong id) {
     show_host_destroy(reinterpret_cast<Handle>(id));
+}
+
+HOST_API bool show_host_set_audience_hud_state(Handle handle, const HudInput* input) {
+    auto host = session(handle);
+    if (!host || !input || input->size < sizeof(HudInput) || input->abi != skia::kHudAbiVersion ||
+        input->count > skia::kHudMaxQueueItems || (input->count && !input->queue)) return false;
+    skia::HudState state;
+    state.revision = input->revision;
+    state.options = {bool(input->flags & 1), bool(input->flags & 2), bool(input->flags & 4)};
+    state.network_wifi = input->flags & 8;
+    state.network_name = wide(input->network);
+    state.current = {wide(input->title), wide(input->artist)};
+    for (uint32_t i = 0; i < input->count; ++i)
+        state.queue.push_back({wide(input->queue[i].title), wide(input->queue[i].artist)});
+    if (!state.valid()) return false;
+    host->hud([state = std::move(state)](Audience& target) mutable {
+        state.qr = std::move(target.hud.qr);
+        target.hud = std::move(state);
+    });
+    return true;
+}
+
+HOST_API bool show_host_set_phone_order_qr_image(Handle handle, const QrInput* input) {
+    auto host = session(handle);
+    if (!host) return false;
+    std::shared_ptr<skia::HudQrImage> image;
+    if (input) {
+        if (input->size < sizeof(QrInput) || input->abi != skia::kHudAbiVersion ||
+                !input->png || input->length > skia::kHudMaxQrBytes) return false;
+        image = std::make_shared<skia::HudQrImage>();
+        image->revision = image->network_revision = input->revision;
+        image->pixel_size = input->pixels;
+        image->modules = input->modules;
+        image->png.assign(input->png, input->png + input->length);
+        if (!image->valid()) return false;
+    }
+    host->hud([image](Audience& target) { target.hud.qr = image; });
+    return true;
+}
+
+HOST_API bool show_host_set_stage_overlay_state(Handle handle, const Overlay* input) {
+    auto host = session(handle);
+    if (!host || !input || input->size < sizeof(Overlay)) return false;
+    skia::AnnouncementText ticker{input->revision, bool(input->flags & 2), wide(input->announcement)};
+    if (ticker.text.size() > skia::kAnnouncementMaxTextUnits) return false;
+    host->hud([text = std::move(ticker)](Audience& target) mutable { target.ticker = std::move(text); });
+    return true;
+}
+
+HOST_API bool show_host_notify_playback_action(Handle handle, uint32_t code, uint64_t sequence) {
+    auto sessionPtr = session(handle);
+    if (!sessionPtr || !code || code > uint32_t(skia::HudAction::pitch_down)) return false;
+    const auto action = static_cast<skia::HudAction>(code);
+    const bool paused = sessionPtr->state == host::State::paused;
+    sessionPtr->hud([=](Audience& target) {
+        target.action = {action, sequence, Audience::seconds(), skia::is_hud_audio_action(action) && paused};
+    });
+    return true;
+}
+
+HOST_API bool show_host_start_cast_stream(Handle handle, uint16_t port) {
+    auto host = session(handle);
+    return host && host->startCast(port);
+}
+HOST_API uint16_t show_host_get_cast_stream_port(Handle handle) {
+    auto host = session(handle);
+    return host ? host->castPort.load() : 0;
+}
+HOST_API void show_host_stop_cast_stream(Handle handle) {
+    if (auto host = session(handle)) host->stopCast();
 }
 
 HOST_API bool show_host_load_with_options(Handle handle, Text video, Text lyric,
