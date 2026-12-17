@@ -1,8 +1,8 @@
-#include "audience.hpp"
-#include "cast.hpp"
-#include "media.hpp"
-#include "stage.hpp"
-#include "../show_host_shared/playback.hpp"
+#include "../stage/audience.hpp"
+#include "../cast/cast.hpp"
+#include "../media/media.hpp"
+#include "../stage/stage.hpp"
+#include "../../show_host_shared/playback.hpp"
 
 #import <CoreImage/CoreImage.h>
 #import <Foundation/Foundation.h>

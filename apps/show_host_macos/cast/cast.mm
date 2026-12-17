@@ -1,8 +1,8 @@
 #include "cast.hpp"
 #include "cast_http.hpp"
 #include "cast_video.hpp"
-#include "../show_host/cast/aac_adts_packetizer.h"
-#include "../show_host/cast/mpeg_ts_muxer.h"
+#include "../../show_host/cast/aac_adts_packetizer.h"
+#include "../../show_host/cast/mpeg_ts_muxer.h"
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>

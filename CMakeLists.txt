@@ -35,6 +35,41 @@ endif()
 
 if(KIRAKARA_BUILD_TESTS)
     enable_testing()
+    add_executable(kirakara_show_shared_playback_tests tests/shared_playback_tests.cpp)
+    target_compile_features(kirakara_show_shared_playback_tests PRIVATE cxx_std_20)
+    add_test(NAME kirakara_show_shared_playback_tests COMMAND kirakara_show_shared_playback_tests)
+
+    if(APPLE)
+        enable_language(OBJCXX)
+        add_executable(kirakara_show_macos_cast_http_tests
+            tests/macos_cast_http_tests.cpp
+            apps/show_host_macos/cast/cast_http.cpp)
+        target_compile_features(kirakara_show_macos_cast_http_tests PRIVATE cxx_std_20)
+        add_test(NAME kirakara_show_macos_cast_http_tests COMMAND kirakara_show_macos_cast_http_tests)
+
+        # Exercise the real Host, AAC worker and HTTP shutdown without a display,
+        # H.264 encoder, Skia build or audio output device.
+        add_executable(kirakara_show_macos_cast_lifecycle_tests
+            tests/macos_cast_lifecycle_tests.mm
+            apps/show_host_macos/host/host.mm
+            apps/show_host_macos/cast/cast.mm
+            apps/show_host_macos/cast/cast_http.cpp
+            apps/show_host/cast/mpeg_ts_muxer.cpp)
+        target_compile_features(kirakara_show_macos_cast_lifecycle_tests PRIVATE cxx_std_20)
+        set_target_properties(kirakara_show_macos_cast_lifecycle_tests PROPERTIES
+            OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+        target_compile_options(kirakara_show_macos_cast_lifecycle_tests PRIVATE
+            "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+        target_include_directories(kirakara_show_macos_cast_lifecycle_tests PRIVATE include)
+        target_link_libraries(kirakara_show_macos_cast_lifecycle_tests PRIVATE
+            "-framework Foundation" "-framework AudioToolbox" "-framework CoreImage"
+            "-framework CoreVideo" "-framework CoreGraphics" "-framework Network"
+            "-framework QuartzCore")
+        add_test(NAME kirakara_show_macos_cast_lifecycle_tests COMMAND kirakara_show_macos_cast_lifecycle_tests)
+        set_tests_properties(kirakara_show_macos_cast_http_tests
+            kirakara_show_macos_cast_lifecycle_tests PROPERTIES TIMEOUT 30)
+    endif()
+
     add_executable(kirakara_show_font_request_tests tests/font_request_tests.cpp)
     target_link_libraries(kirakara_show_font_request_tests PRIVATE Kirakara::Show)
     add_test(NAME kirakara_show_font_request_tests COMMAND kirakara_show_font_request_tests)
@@ -1052,13 +1087,13 @@ if(KIRAKARA_BUILD_SKIA)
             add_library(kirakara_host SHARED
                 apps/show_host/cast/aac_adts_packetizer.cpp
                 apps/show_host/cast/mpeg_ts_muxer.cpp
-                apps/show_host_macos/audience.mm
-                apps/show_host_macos/cast.mm
-                apps/show_host_macos/cast_http.cpp
-                apps/show_host_macos/cast_video.mm
-                apps/show_host_macos/host.mm
-                apps/show_host_macos/media.mm
-                apps/show_host_macos/stage.mm)
+                apps/show_host_macos/stage/audience.mm
+                apps/show_host_macos/cast/cast.mm
+                apps/show_host_macos/cast/cast_http.cpp
+                apps/show_host_macos/cast/cast_video.mm
+                apps/show_host_macos/host/host.mm
+                apps/show_host_macos/media/media.mm
+                apps/show_host_macos/stage/stage.mm)
             target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
             target_link_libraries(kirakara_host PRIVATE kirakara_macos_render
                 "-framework AVFoundation" "-framework AudioToolbox"
