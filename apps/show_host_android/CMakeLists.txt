@@ -34,12 +34,25 @@ foreach(lib skshaper skunicode_icu skunicode_core skia)
 endforeach()
 target_link_libraries(android_stage PUBLIC EGL GLESv3 android log z)
 
+add_library(android_media STATIC
+    media/source.cpp
+    audio/mixer.cpp
+    audio/audio.cpp)
+target_compile_features(android_media PUBLIC cxx_std_20)
+target_include_directories(android_media SYSTEM PRIVATE "${show_root}/third_party")
+target_link_libraries(android_media PUBLIC mediandk aaudio)
+option(KIRAKARA_SILENT_TEST "Force silence at the device callback for tests" OFF)
+if(KIRAKARA_SILENT_TEST)
+    target_compile_definitions(android_media PRIVATE KIRAKARA_SILENT_TEST)
+endif()
 add_library(kirakara_host SHARED
     host/bridge.cpp
     stage/frame_loop.cpp
     stage/graphics.cpp
-    media/video.cpp)
-target_link_libraries(kirakara_host PRIVATE android_stage mediandk)
+    media/video.cpp
+    media/media.cpp
+    host/session.cpp)
+target_link_libraries(kirakara_host PRIVATE android_stage android_media)
 target_compile_options(kirakara_host PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_link_options(kirakara_host PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
 
@@ -48,4 +61,8 @@ if(KIRAKARA_ANDROID_CHECKS)
     add_executable(show_android_frame "${show_root}/tests/android_frame_tests.cpp")
     target_include_directories(show_android_frame PRIVATE "${show_root}/src/skia")
     target_link_libraries(show_android_frame PRIVATE android_stage)
+    if(KIRAKARA_SILENT_TEST)
+        add_executable(show_android_audio "${show_root}/tests/android_audio_tests.cpp")
+        target_link_libraries(show_android_audio PRIVATE android_media)
+    endif()
 endif()

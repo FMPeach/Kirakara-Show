@@ -1,4 +1,5 @@
 #pragma once
+#include "source.hpp"
 
 #include <android/native_window.h>
 #include <media/NdkMediaCodec.h>
@@ -13,7 +14,7 @@ public:
     Video(const Video&) = delete;
     Video& operator=(const Video&) = delete;
     ~Video();
-    bool open(const char* path, ANativeWindow* output);
+    bool start(std::unique_ptr<Source> source, ANativeWindow* output);
     bool advance(int64_t positionUs, bool first);
     bool seek(int64_t positionUs);
 
@@ -23,6 +24,7 @@ public:
 
 private:
     bool feed();
+    std::unique_ptr<Source> source_;
     AMediaExtractor* reader_{};
     AMediaCodec* codec_{};
     bool inputEnd_{}, started_{};

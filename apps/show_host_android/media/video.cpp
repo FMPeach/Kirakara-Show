@@ -1,7 +1,4 @@
 #include "video.hpp"
-#include <fcntl.h>
-#include <unistd.h>
-#include <cstring>
 #include <memory>
 
 namespace kirakara::show::android {
@@ -9,35 +6,21 @@ namespace kirakara::show::android {
 Video::~Video() {
     if (started_) AMediaCodec_stop(codec_);
     if (codec_) AMediaCodec_delete(codec_);
-    if (reader_) AMediaExtractor_delete(reader_);
 }
 
-bool Video::open(const char* path, ANativeWindow* output) {
-    int fd = ::open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    reader_ = AMediaExtractor_new();
-    const auto size = lseek(fd, 0, SEEK_END);
-    const bool ok = reader_ && size > 0 &&
-        AMediaExtractor_setDataSourceFd(reader_, fd, 0, size) == AMEDIA_OK;
-    close(fd);
-    if (!ok) return false;
-    for (size_t i = 0; i < AMediaExtractor_getTrackCount(reader_); ++i) {
-        std::unique_ptr<AMediaFormat, decltype(&AMediaFormat_delete)> fmt(
-            AMediaExtractor_getTrackFormat(reader_, i), AMediaFormat_delete);
-        const char* mime{};
-        if (!fmt || !AMediaFormat_getString(fmt.get(), AMEDIAFORMAT_KEY_MIME, &mime) ||
-                strncmp(mime, "video/", 6) != 0) continue;
-        codec_ = AMediaCodec_createDecoderByType(mime);
-        if (!codec_ || AMediaExtractor_selectTrack(reader_, i) != AMEDIA_OK) return false;
-        AMediaFormat_getInt32(fmt.get(), AMEDIAFORMAT_KEY_WIDTH, &width);
-        AMediaFormat_getInt32(fmt.get(), AMEDIAFORMAT_KEY_HEIGHT, &height);
-        AMediaFormat_getInt32(fmt.get(), AMEDIAFORMAT_KEY_ROTATION, &rotation);
-        AMediaFormat_getInt64(fmt.get(), AMEDIAFORMAT_KEY_DURATION, &durationUs);
-        started_ = AMediaCodec_configure(codec_, fmt.get(), output, nullptr, 0) == AMEDIA_OK &&
-            AMediaCodec_start(codec_) == AMEDIA_OK;
-        return started_;
-    }
-    return false;
+bool Video::start(std::unique_ptr<Source> source, ANativeWindow* output) {
+    source_ = std::move(source);
+    reader_ = source_->reader;
+    auto* fmt = source_->format.get();
+    durationUs = source_->durationUs;
+    codec_ = AMediaCodec_createDecoderByType(source_->mime.c_str());
+    if (!codec_) return false;
+    AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
+    AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
+    AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_ROTATION, &rotation);
+    started_ = AMediaCodec_configure(codec_, fmt, output, nullptr, 0) == AMEDIA_OK &&
+        AMediaCodec_start(codec_) == AMEDIA_OK;
+    return started_;
 }
 
 bool Video::seek(int64_t time) {

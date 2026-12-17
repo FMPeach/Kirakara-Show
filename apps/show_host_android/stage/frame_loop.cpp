@@ -36,7 +36,9 @@ void FrameLoop::tick(int64_t now, void* data) {
     constexpr int64_t step = 16666667;
     if (!loop.due_ || now - loop.due_ > step * 3) loop.due_ = now;
     do { loop.due_ += step; } while (loop.due_ <= now + 1000000);
-    loop.frame_(now);
+    // A completed or paused program may disarm itself from inside this call.
+    const auto invoke = loop.frame_;
+    invoke(now);
 }
 
 void FrameLoop::run(JavaVM* vm) {

@@ -1,0 +1,50 @@
+#pragma once
+
+#include "../../show_host_shared/playback.hpp"
+#include "../audio/audio.hpp"
+#include "../stage/graphics.hpp"
+#include "../stage/stage.hpp"
+#include "video.hpp"
+#include <chrono>
+#include <memory>
+
+namespace kirakara::show::android {
+
+struct Prepared {
+    host::Program program;
+    std::unique_ptr<Source> video;
+    AudioSources tracks;
+    std::unique_ptr<Stage> stage;
+    bool open(host::Program request);
+};
+
+// Owned exclusively by the render loop. Shared Playback owns user commands and generations.
+class Media {
+public:
+    bool start(Prepared& source, Graphics& output);
+    void play() { playing_ = true; }
+    void pause();
+    void seek(double seconds);
+    void set_volume(int value) { if (audio_) audio_->volume(value); }
+    void set_key(int value) { if (audio_) audio_->key(value); }
+    bool track(int index) { return audio_ && audio_->track(index); }
+    bool ended() const { return ended_; }
+    bool failed() const { return failed_; }
+    double duration() const { return duration_; }
+    double position() const { return position_; }
+    bool ready() const { return ready_; }
+    bool advance(Graphics& output);
+    bool draw(Graphics& output, double offset);
+    void presented();
+
+private:
+    using Clock = std::chrono::steady_clock;
+    std::unique_ptr<Audio> audio_;
+    std::unique_ptr<Video> video_;
+    std::unique_ptr<Stage> stage_;
+    double position_{}, duration_{}, resumeAt_{};
+    bool playing_{}, ready_{}, started_{}, ended_{}, failed_{}, videoMaster_{};
+    Clock::time_point anchor_{}, loading_{};
+};
+
+} // namespace kirakara::show::android
