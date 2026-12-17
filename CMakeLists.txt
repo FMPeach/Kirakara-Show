@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.20)
 project(KirakaraShow VERSION 0.1.0 LANGUAGES CXX)
 
 option(KIRAKARA_BUILD_TESTS "Build Kirakara Show tests" ON)
+option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer" OFF)
+option(KIRAKARA_BUILD_MACOS_DEMO "Build Kirakara Show macOS Skia + Metal demo" ON)
+option(KIRAKARA_BUILD_MACOS_HOST "Build Kirakara Show macOS playback library" OFF)
 
 add_library(kirakara_show
     src/font_request.cpp
@@ -897,6 +900,171 @@ if(WIN32)
                     -Dll "$<TARGET_FILE:show_host>"
                     -Baseline "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/show_host_exports.txt"
                     -Objdump "${KIRAKARA_ABI_OBJDUMP}")
+        endif()
+    endif()
+endif()
+
+if(KIRAKARA_BUILD_SKIA)
+    if(APPLE)
+        if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.15")
+            message(FATAL_ERROR "KIRAKARA_BUILD_SKIA requires macOS 10.15 or newer for std::filesystem")
+        endif()
+        set(_kirakara_skia_platform_sources src/skia/platform/font_platform_macos.cpp)
+        set(_kirakara_skia_platform_libs
+            "-framework ApplicationServices"
+            "-framework CoreFoundation"
+            "-framework CoreGraphics"
+            "-framework CoreText"
+            "-framework ImageIO")
+    elseif(ANDROID)
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Android font platform backend (src/skia/platform/font_platform_android.cpp) is not implemented yet")
+    elseif(UNIX)
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Linux font platform backend (src/skia/platform/font_platform_linux.cpp) is not implemented yet")
+    else()
+        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA is not configured for platform ${CMAKE_SYSTEM_NAME}")
+    endif()
+
+    set(KIRAKARA_SKIA_INCLUDE_DIR "" CACHE PATH "Path to Skia root directory containing include/core/SkCanvas.h")
+    set(KIRAKARA_SKIA_LIBRARY "" CACHE FILEPATH "Path to libskia library")
+    set(KIRAKARA_SKIA_DEFINITIONS "" CACHE STRING "Semicolon-separated compile definitions matching the Skia build")
+    set(KIRAKARA_SKIA_EXTRA_LIBRARIES "" CACHE STRING "Additional libraries or frameworks required by static libskia")
+
+    set(_kirakara_skia_target "")
+    if(NOT (KIRAKARA_SKIA_INCLUDE_DIR AND KIRAKARA_SKIA_LIBRARY))
+        find_package(skia CONFIG QUIET)
+        if(TARGET skia::skia)
+            set(_kirakara_skia_target skia::skia)
+        elseif(TARGET skia)
+            set(_kirakara_skia_target skia)
+        else()
+            find_package(unofficial-skia CONFIG QUIET)
+            if(TARGET unofficial::skia::skia)
+                set(_kirakara_skia_target unofficial::skia::skia)
+            endif()
+        endif()
+    endif()
+
+    if(NOT _kirakara_skia_target AND NOT (KIRAKARA_SKIA_INCLUDE_DIR AND KIRAKARA_SKIA_LIBRARY))
+        message(FATAL_ERROR "Skia not found; install skia/unofficial-skia CMake package or set both KIRAKARA_SKIA_INCLUDE_DIR and KIRAKARA_SKIA_LIBRARY")
+    endif()
+
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/wifi.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/smartphone.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/ethernet-port.svg")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/wifi.svg" KIRAKARA_SKIA_HUD_WIFI_SVG)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/smartphone.svg" KIRAKARA_SKIA_HUD_PHONE_SVG)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/ethernet-port.svg" KIRAKARA_SKIA_HUD_ETHERNET_SVG)
+    foreach(_svg KIRAKARA_SKIA_HUD_WIFI_SVG KIRAKARA_SKIA_HUD_PHONE_SVG KIRAKARA_SKIA_HUD_ETHERNET_SVG)
+        string(REPLACE "currentColor" "#f8fafc" ${_svg} "${${_svg}}")
+    endforeach()
+    foreach(_icon play pause rotate-ccw skip-forward audio-lines mic volume-1 volume-2)
+        set(_file "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/${_icon}.svg")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_file}")
+        file(READ "${_file}" _svg)
+        string(TOUPPER "${_icon}" _name)
+        string(REPLACE "-" "_" _name "${_name}")
+        if(_icon STREQUAL "pause" OR _icon STREQUAL "skip-forward")
+            set(_color "#f59e0b")
+        else()
+            set(_color "#06b6d4")
+        endif()
+        string(REPLACE "currentColor" "${_color}" _svg "${_svg}")
+        string(REPLACE "stroke-width=\"2\"" "stroke-width=\"2.4\"" _svg "${_svg}")
+        set(KIRAKARA_SKIA_HUD_${_name}_SVG "${_svg}")
+    endforeach()
+    configure_file(src/skia/hud_svg_data.h.in generated/skia_hud_svg_data.h @ONLY)
+
+    add_library(kirakara_show_skia
+        ${_kirakara_skia_platform_sources}
+        src/skia/font_resolver.cpp
+        src/skia/hud_controller.cpp
+        src/skia/hud_icons.cpp
+        src/skia/hud_renderer.cpp
+        src/skia/lyric_renderer.cpp
+        src/skia/song_title_renderer.cpp
+    )
+    add_library(Kirakara::ShowSkia ALIAS kirakara_show_skia)
+    target_compile_features(kirakara_show_skia PUBLIC cxx_std_20)
+    target_compile_options(kirakara_show_skia PRIVATE -Wall -Wextra -Wpedantic)
+    target_include_directories(kirakara_show_skia
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:include>
+        PRIVATE
+            "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(kirakara_show_skia
+        PUBLIC Kirakara::Show
+        PRIVATE ${_kirakara_skia_platform_libs})
+    if(_kirakara_skia_target)
+        target_link_libraries(kirakara_show_skia PRIVATE ${_kirakara_skia_target})
+    else()
+        target_include_directories(kirakara_show_skia SYSTEM PRIVATE "${KIRAKARA_SKIA_INCLUDE_DIR}")
+        target_link_libraries(kirakara_show_skia PRIVATE "${KIRAKARA_SKIA_LIBRARY}")
+    endif()
+    if(KIRAKARA_SKIA_DEFINITIONS)
+        target_compile_definitions(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_DEFINITIONS})
+    endif()
+    if(KIRAKARA_SKIA_EXTRA_LIBRARIES)
+        target_link_libraries(kirakara_show_skia PRIVATE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
+    endif()
+
+    if(APPLE AND (KIRAKARA_BUILD_MACOS_DEMO OR KIRAKARA_BUILD_MACOS_HOST))
+        enable_language(OBJCXX)
+        add_library(kirakara_macos_render INTERFACE)
+        target_compile_features(kirakara_macos_render INTERFACE cxx_std_20)
+        target_compile_options(kirakara_macos_render INTERFACE
+            -Wall -Wextra -Wpedantic -fobjc-arc)
+        target_link_libraries(kirakara_macos_render
+            INTERFACE
+                Kirakara::ShowSkia
+                Kirakara::Show
+                "-framework Cocoa"
+                "-framework CoreFoundation"
+                "-framework CoreGraphics"
+                "-framework ImageIO"
+                "-framework Metal"
+                "-framework MetalKit"
+                "-framework QuartzCore"
+                "-framework UniformTypeIdentifiers")
+        if(_kirakara_skia_target)
+            target_link_libraries(kirakara_macos_render INTERFACE ${_kirakara_skia_target})
+        else()
+            target_include_directories(kirakara_macos_render SYSTEM INTERFACE "${KIRAKARA_SKIA_INCLUDE_DIR}")
+            get_filename_component(_kirakara_skia_lib_dir "${KIRAKARA_SKIA_LIBRARY}" DIRECTORY)
+            foreach(_dep png jpeg webp zlib wuffs expat freetype2 skcms)
+                if(EXISTS "${_kirakara_skia_lib_dir}/lib${_dep}.a")
+                    target_link_libraries(kirakara_macos_render INTERFACE "${_kirakara_skia_lib_dir}/lib${_dep}.a")
+                endif()
+            endforeach()
+        endif()
+        if(KIRAKARA_SKIA_DEFINITIONS)
+            target_compile_definitions(kirakara_macos_render INTERFACE ${KIRAKARA_SKIA_DEFINITIONS})
+        endif()
+        if(KIRAKARA_SKIA_EXTRA_LIBRARIES)
+            target_link_libraries(kirakara_macos_render INTERFACE ${KIRAKARA_SKIA_EXTRA_LIBRARIES})
+        endif()
+        if(KIRAKARA_BUILD_MACOS_DEMO)
+            add_executable(kirakara_show_macos_demo apps/macos_demo/main.mm)
+            target_link_libraries(kirakara_show_macos_demo PRIVATE kirakara_macos_render)
+        endif()
+        if(KIRAKARA_BUILD_MACOS_HOST)
+            add_library(kirakara_host SHARED
+                apps/show_host/cast/aac_adts_packetizer.cpp
+                apps/show_host/cast/mpeg_ts_muxer.cpp
+                apps/show_host_macos/audience.mm
+                apps/show_host_macos/cast.mm
+                apps/show_host_macos/cast_http.cpp
+                apps/show_host_macos/cast_video.mm
+                apps/show_host_macos/host.mm
+                apps/show_host_macos/media.mm
+                apps/show_host_macos/stage.mm)
+            target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
+            target_link_libraries(kirakara_host PRIVATE kirakara_macos_render
+                "-framework AVFoundation" "-framework AudioToolbox"
+                "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
+                "-framework Network" "-framework MediaToolbox" "-framework CoreImage"
+                "-framework VideoToolbox")
         endif()
     endif()
 endif()

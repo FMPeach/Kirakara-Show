@@ -13,10 +13,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 namespace kirakara::show {
 namespace {
@@ -45,6 +47,7 @@ std::wstring ascii_to_wide(std::string_view value) {
 
 std::wstring utf8_to_wide(std::string_view value) {
     if (value.empty()) return {};
+#ifdef _WIN32
     const auto count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
         value.data(), static_cast<int>(value.size()), nullptr, 0);
     if (count <= 0) return ascii_to_wide(value);
@@ -52,6 +55,63 @@ std::wstring utf8_to_wide(std::string_view value) {
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
         static_cast<int>(value.size()), result.data(), count);
     return result;
+#else
+    std::wstring result;
+    result.reserve(value.size());
+    for (std::size_t i = 0; i < value.size();) {
+        const auto b0 = static_cast<unsigned char>(value[i]);
+        std::uint32_t cp = 0;
+        std::size_t len = 0;
+        if ((b0 & 0x80U) == 0) {
+            cp = b0;
+            len = 1;
+        } else if ((b0 & 0xE0U) == 0xC0U && i + 1 < value.size()) {
+            const auto b1 = static_cast<unsigned char>(value[i + 1]);
+            if ((b1 & 0xC0U) != 0x80U) return ascii_to_wide(value);
+            cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
+            if (cp < 0x80U) return ascii_to_wide(value);
+            len = 2;
+        } else if ((b0 & 0xF0U) == 0xE0U && i + 2 < value.size()) {
+            const auto b1 = static_cast<unsigned char>(value[i + 1]);
+            const auto b2 = static_cast<unsigned char>(value[i + 2]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
+                return ascii_to_wide(value);
+            }
+            cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
+            if (cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU)) {
+                return ascii_to_wide(value);
+            }
+            len = 3;
+        } else if ((b0 & 0xF8U) == 0xF0U && i + 3 < value.size()) {
+            const auto b1 = static_cast<unsigned char>(value[i + 1]);
+            const auto b2 = static_cast<unsigned char>(value[i + 2]);
+            const auto b3 = static_cast<unsigned char>(value[i + 3]);
+            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U
+                    || (b3 & 0xC0U) != 0x80U) {
+                return ascii_to_wide(value);
+            }
+            cp = ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U)
+                | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
+            if (cp < 0x10000U || cp > 0x10FFFFU) return ascii_to_wide(value);
+            len = 4;
+        } else {
+            return ascii_to_wide(value);
+        }
+        if constexpr (sizeof(wchar_t) == 2) {
+            if (cp <= 0xFFFFU) {
+                result.push_back(static_cast<wchar_t>(cp));
+            } else {
+                cp -= 0x10000U;
+                result.push_back(static_cast<wchar_t>(0xD800U + (cp >> 10U)));
+                result.push_back(static_cast<wchar_t>(0xDC00U + (cp & 0x3FFU)));
+            }
+        } else {
+            result.push_back(static_cast<wchar_t>(cp));
+        }
+        i += len;
+    }
+    return result;
+#endif
 }
 
 void trim_ascii(std::string& value) {

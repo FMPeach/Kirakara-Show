@@ -38,11 +38,39 @@ struct StageFrameLeaseState {
 };
 
 struct StageFrameMailboxState {
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
     std::atomic<std::shared_ptr<const StageFrameLeaseState>> latest;
+#else
+    mutable std::atomic_flag latest_lock{};
+    std::shared_ptr<const StageFrameLeaseState> latest;
+#endif
     std::atomic<std::uint64_t> dropped_frames{};
     std::uint64_t last_generation{};
     std::uint64_t last_frame_id{};
     bool has_watermark{};
+
+    [[nodiscard]] std::shared_ptr<const StageFrameLeaseState> load_latest() const noexcept {
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+        return latest.load(std::memory_order_acquire);
+#else
+        while (latest_lock.test_and_set(std::memory_order_acquire)) {}
+        auto copy = latest;
+        latest_lock.clear(std::memory_order_release);
+        return copy;
+#endif
+    }
+
+    [[nodiscard]] std::shared_ptr<const StageFrameLeaseState> exchange_latest(
+            std::shared_ptr<const StageFrameLeaseState> next) noexcept {
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+        return latest.exchange(std::move(next), std::memory_order_acq_rel);
+#else
+        while (latest_lock.test_and_set(std::memory_order_acquire)) {}
+        auto previous = std::exchange(latest, std::move(next));
+        latest_lock.clear(std::memory_order_release);
+        return previous;
+#endif
+    }
 
     [[nodiscard]] bool offer(
             const std::shared_ptr<const StageFrameLeaseState>& candidate) {
@@ -55,7 +83,7 @@ struct StageFrameMailboxState {
             return false;
         }
 
-        auto previous = latest.exchange(candidate, std::memory_order_acq_rel);
+        auto previous = exchange_latest(candidate);
         if (previous) {
             dropped_frames.fetch_add(1, std::memory_order_relaxed);
         }
@@ -283,13 +311,12 @@ StageFrameMailbox& StageFrameMailbox::operator=(StageFrameMailbox&&) noexcept = 
 
 StageFrameLease StageFrameMailbox::take_latest() noexcept {
     if (!state_) return {};
-    return StageFrameLease(
-        state_->latest.exchange(nullptr, std::memory_order_acq_rel));
+    return StageFrameLease(state_->exchange_latest(nullptr));
 }
 
 StageFrameLease StageFrameMailbox::peek_latest() const noexcept {
     if (!state_) return {};
-    return StageFrameLease(state_->latest.load(std::memory_order_acquire));
+    return StageFrameLease(state_->load_latest());
 }
 
 std::uint64_t StageFrameMailbox::dropped_frames() const noexcept {
