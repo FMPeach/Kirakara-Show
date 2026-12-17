@@ -31,25 +31,28 @@ bool Prepared::open(host::Program request) {
     return true;
 }
 
+void Prepared::primeAudio() {
+    available = (tracks[0] ? 1u : 0u) | (tracks[1] ? 2u : 0u);
+    const int initial = tracks[0] ? 0 : 1;
+    videoMaster = video && (program.clock_mode == 1 || !available);
+    durationUs = videoMaster ? video->durationUs : tracks[initial]->durationUs;
+    if (!available) return;
+    const auto end = durationUs > 0 ? std::llround(durationUs * .000001 * sampleRate) : INT64_MAX;
+    // Worker fills at most 120 ms. No device is opened until presented().
+    audio = std::make_unique<Audio>(std::move(tracks), initial, end, videoMaster);
+}
+
 bool Media::start(Prepared& source, Graphics& output) {
     stage_ = std::move(source.stage);
-    const int initial = source.tracks[0] ? 0 : 1;
-    auto* audio = source.tracks[initial].get();
     if (source.video) {
         video_ = std::make_unique<Video>();
         output.sample(); // discard a pending buffer from the previous decoder
         output.timestamp = -1;
         if (!video_->start(std::move(source.video), output.decoderTarget())) return false;
     }
-    videoMaster_ = video_ && (source.program.clock_mode == 1 || !audio);
-    const int64_t us = videoMaster_ ? video_->durationUs : audio->durationUs;
-    duration_ = us * .000001;
-    if (audio) {
-        // The selected master fixes the timeline. A split video uses program silence
-        // up to its own end, even after the final source PCM buffer.
-        const auto end = us > 0 ? std::llround(duration_ * sampleRate) : INT64_MAX;
-        audio_ = std::make_unique<Audio>(std::move(source.tracks), initial, end, videoMaster_);
-    }
+    videoMaster_ = source.videoMaster;
+    duration_ = source.durationUs * .000001;
+    audio_ = std::move(source.audio);
     loading_ = Clock::now();
     return true;
 }

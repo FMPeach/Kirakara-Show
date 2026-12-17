@@ -53,6 +53,7 @@ private:
     AAudioStream* stream_{};
     Mixer mixer_;
     int64_t origin_{};
+    std::chrono::steady_clock::time_point startedAt_{};
     std::mutex mutex_;
     std::condition_variable wake_;
     std::thread thread_;

@@ -2,6 +2,7 @@
 #include "bridge.hpp"
 #include "../stage/frame_loop.hpp"
 #include "../media/media.hpp"
+#include "../media/standby.hpp"
 #include <include/core/SkImage.h>
 
 namespace kirakara::show::android {
@@ -13,6 +14,7 @@ public:
     void close();
     bool surface(ANativeWindow*, int64_t generation) override;
     bool load(host::Program source, bool seamless);
+    bool prepare(host::Program source);
     void play();
     void pause();
     void stop();
@@ -38,6 +40,7 @@ private:
     std::atomic<uint64_t> requested_{};
     std::atomic<bool> closed_{};
     std::atomic<unsigned> tracks_{};
+    Standby standby_;
     int64_t surfaceGeneration_{};
     bool attached_{};
     host::Playback<Media> playback_;

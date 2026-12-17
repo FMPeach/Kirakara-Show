@@ -107,6 +107,9 @@ void Audio::measure() {
         device += std::clamp<int64_t>(age, -100000000, 100000000) * sampleRate / 1000000000;
         measured_ = true;
     } else {
+        // During startup getFramesRead can jump ahead by an entire device
+        // buffer before the first presentation timestamp becomes available.
+        if (!measured_ && std::chrono::steady_clock::now() - startedAt_ < 500ms) return;
         device = AAudioStream_getFramesRead(stream_);
         measured_ = false;
     }
@@ -168,6 +171,7 @@ void Audio::worker() {
                 continue;
             }
             started = true;
+            startedAt_ = std::chrono::steady_clock::now();
         }
         if (!drained_ && written_ - read_ <= capacity - blockFrames) {
             if (!fill()) { failed_ = true; break; }

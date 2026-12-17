@@ -15,7 +15,12 @@ struct Prepared {
     std::unique_ptr<Source> video;
     AudioSources tracks;
     std::unique_ptr<Stage> stage;
+    std::unique_ptr<Audio> audio;
+    unsigned available{};
+    int64_t durationUs{};
+    bool videoMaster{};
     bool open(host::Program request);
+    void primeAudio();
 };
 
 // Owned exclusively by the render loop. Shared Playback owns user commands and generations.

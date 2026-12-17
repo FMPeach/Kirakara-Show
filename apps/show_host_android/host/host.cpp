@@ -47,6 +47,12 @@ HOST_API bool show_host_load_with_options(Handle handle, Text video, Text lyric,
         transition == 1);
 }
 
+HOST_API bool show_host_prepare_next(Handle handle, Text video, Text lyric,
+        Text vocal, Text accompaniment, int clock) {
+    auto host = session(handle);
+    return host && host->prepare({utf8(video), utf8(lyric), utf8(vocal), utf8(accompaniment), clock});
+}
+
 HOST_API bool show_host_load_with_clock(Handle handle, Text video, Text lyric,
         Text vocal, Text accompaniment, int clock) {
     return show_host_load_with_options(handle, video, lyric, vocal, accompaniment, clock, 0);

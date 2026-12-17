@@ -11,6 +11,7 @@ Session::~Session() { close(); }
 
 void Session::close() {
     if (closed_.exchange(true)) return;
+    standby_.clear();
     ++requested_;
     loop_.sync([this](JNIEnv*) {
         loop_.animate({});
@@ -45,10 +46,24 @@ bool Session::surface(ANativeWindow* window, int64_t generation) {
     return ok;
 }
 
+bool Session::prepare(host::Program source) {
+    if (closed_) return false;
+    if (source.video.empty()) {
+        standby_.clear();
+        return true;
+    }
+    return standby_.request(std::move(source));
+}
+
 bool Session::load(host::Program source, bool seamless) {
     const auto request = ++requested_;
-    Prepared prepared;
-    if (closed_ || !prepared.open(std::move(source)) || request != requested_) return false;
+    if (closed_) return false;
+    auto prepared = standby_.take(source);
+    if (!prepared || (prepared->audio && prepared->audio->clock().failed)) {
+        prepared = std::make_unique<Prepared>();
+        if (!prepared->open(std::move(source)) || request != requested_) return false;
+        prepared->primeAudio();
+    }
     bool ok = false;
     loop_.sync([&](JNIEnv* env) {
         if (closed_ || request != requested_ || !init(env)) return;
@@ -56,8 +71,8 @@ bool Session::load(host::Program source, bool seamless) {
         loop_.animate({});
         playback_.stop(); // only one hardware decoder may target the external texture
         playback_.generation = request;
-        tracks_ = (prepared.tracks[0] ? 1u : 0u) | (prepared.tracks[1] ? 2u : 0u);
-        if (!next->start(prepared, *graphics_) || closed_ || request != requested_) {
+        tracks_ = prepared->available;
+        if (!next->start(*prepared, *graphics_) || closed_ || request != requested_) {
             failed = true;
             tracks_ = 0;
             update();
@@ -154,6 +169,7 @@ void Session::pause() {
 
 void Session::stop() {
     ++requested_;
+    standby_.clear();
     loop_.post([this](JNIEnv*) {
         loop_.animate({});
         playback_.stop();
