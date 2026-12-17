@@ -96,6 +96,10 @@ HOST_API int show_host_get_state(Handle handle) {
     auto host = session(handle);
     return host ? static_cast<int>(host->state.load()) : 0;
 }
+HOST_API bool show_host_is_buffering(Handle handle) {
+    auto host = session(handle);
+    return host && host->buffering;
+}
 HOST_API bool kirakara_android_playback_failed(Handle handle) {
     auto host = session(handle);
     return !host || host->failed;

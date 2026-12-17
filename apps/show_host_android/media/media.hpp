@@ -22,7 +22,7 @@ struct Prepared {
 class Media {
 public:
     bool start(Prepared& source, Graphics& output);
-    void play() { playing_ = true; }
+    void play() { if (!playing_) loading_ = Clock::now(); playing_ = true; }
     void pause();
     void seek(double seconds);
     void set_volume(int value) { if (audio_) audio_->volume(value); }
@@ -33,6 +33,7 @@ public:
     double duration() const { return duration_; }
     double position() const { return position_; }
     bool ready() const { return ready_; }
+    bool waiting() const { return video_ && video_->waiting(); }
     bool advance(Graphics& output);
     bool draw(Graphics& output, double offset);
     void presented();

@@ -150,7 +150,14 @@ void Audio::worker() {
             applied_ = epoch;
         }
         if (started && (!running_ || ended_)) {
-            if (AAudioStream_requestPause(stream_) != AAUDIO_OK) disconnected_ = true;
+            // Some routes discard hundreds of ms of submitted audio on pause.
+            // Resume those from the last presentation point, not the write head.
+            if (!ended_ && origin_ + read_ - position_ > sampleRate / 10) {
+                closeDevice();
+                reset(position_);
+            } else if (AAudioStream_requestPause(stream_) != AAUDIO_OK) {
+                disconnected_ = true;
+            }
             started = false;
         }
         if (started) measure();

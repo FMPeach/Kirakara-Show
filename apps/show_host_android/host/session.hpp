@@ -26,7 +26,7 @@ public:
     // Pollers never touch MediaCodec, AAudio or GL.
     std::atomic<double> position{}, duration{};
     std::atomic<host::State> state{host::State::idle};
-    std::atomic<bool> failed{};
+    std::atomic<bool> failed{}, buffering{};
 
 private:
     bool init(JNIEnv*);

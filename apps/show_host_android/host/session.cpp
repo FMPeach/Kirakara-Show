@@ -133,6 +133,7 @@ void Session::update() {
     position = playback_.media ? playback_.media->position() : 0.;
     duration = playback_.media ? playback_.media->duration() : 0.;
     state = playback_.current_state();
+    buffering = playback_.media && state == host::State::playing && playback_.media->waiting();
 }
 
 void Session::play() {

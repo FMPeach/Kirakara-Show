@@ -55,6 +55,7 @@ bool Media::start(Prepared& source, Graphics& output) {
 }
 
 void Media::pause() {
+    loading_ = Clock::now();
     if (audio_) audio_->running(false);
     playing_ = started_ = false;
 }
@@ -95,12 +96,17 @@ bool Media::advance(Graphics& output) {
             video_->advance(std::llround(position_ * 1000000), !ready_);
         }
         if (video_->failed || (video_->ended && video_->displayedUs < 0)) failed_ = true;
+        if (waiting() && started_) {
+            if (audio_) audio_->running(false);
+            started_ = false;
+        }
         if (videoMaster_ && duration_ <= 0 && video_->ended && ready_)
             ended_ = position_ >= video_->displayedUs * .000001;
     } else {
         ready_ = true;
     }
-    if (!started_ && (!ready_ || (audio_ && !clock.ready)) && now - loading_ > std::chrono::seconds(10))
+    if (waiting()) loading_ = now;
+    if (!started_ && (!ready_ || (playing_ && audio_ && !clock.ready)) && now - loading_ > std::chrono::seconds(10))
         failed_ = true;
     if (failed_) {
         pause();
@@ -119,7 +125,7 @@ bool Media::draw(Graphics& output, double offset) {
 }
 
 void Media::presented() {
-    if (!playing_ || started_ || !ready_ || ended_ || (audio_ && !audio_->clock().ready)) return;
+    if (!playing_ || started_ || !ready_ || ended_ || waiting() || (audio_ && !audio_->clock().ready)) return;
     if (audio_) audio_->running(true);
     anchor_ = Clock::now();
     resumeAt_ = position_;
