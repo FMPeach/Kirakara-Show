@@ -1,4 +1,8 @@
 #include "session.hpp"
+#include <include/codec/SkPngDecoder.h>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkData.h>
+#include <include/core/SkSurface.h>
 
 namespace kirakara::show::android {
 
@@ -59,7 +63,7 @@ bool Session::load(host::Program source, bool seamless) {
             update();
             return;
         }
-        if (!seamless && attached_) clearFrame();
+        if (!seamless && attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
         playback_.replace(std::move(next));
         failed = false;
         update();
@@ -70,7 +74,37 @@ bool Session::load(host::Program source, bool seamless) {
 }
 
 void Session::clearFrame() {
-    if (attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
+    if (!attached_) return;
+    auto* canvas = graphics_->begin(0, 0, 0);
+    if (!canvas) return;
+    if (idle_) canvas->drawImageRect(idle_.get(), SkRect::MakeWH(graphics_->width(), graphics_->height()),
+        SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+    graphics_->present();
+}
+
+bool Session::setIdle(std::string path) {
+    if (closed_) return false;
+    loop_.post([this, path = std::move(path)](JNIEnv*) {
+        idle_.reset();
+        auto data = path.empty() ? nullptr : SkData::MakeFromFileName(path.c_str());
+        if (data && SkPngDecoder::IsPng(data->data(), data->size())) {
+            SkCodec::Result result;
+            auto codec = SkPngDecoder::Decode(std::move(data), &result);
+            if (codec && codec->dimensions().width() <= 4096 && codec->dimensions().height() <= 4096) {
+                auto [image, decoded] = codec->getImage();
+                if (image && decoded == SkCodec::kSuccess) {
+                    auto resized = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(1280, 720));
+                    if (resized) {
+                        resized->getCanvas()->drawImageRect(image.get(), SkRect::MakeWH(1280, 720),
+                            SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+                        idle_ = resized->makeImageSnapshot();
+                    }
+                }
+            }
+        }
+        if (!playback_.media) clearFrame();
+    });
+    return true;
 }
 
 void Session::schedule() {

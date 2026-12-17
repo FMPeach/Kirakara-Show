@@ -2,6 +2,7 @@
 #include "bridge.hpp"
 #include "../stage/frame_loop.hpp"
 #include "../media/media.hpp"
+#include <include/core/SkImage.h>
 
 namespace kirakara::show::android {
 
@@ -20,6 +21,7 @@ public:
     void setKey(int value);
     void setOffset(double value);
     bool setTrack(int track);
+    bool setIdle(std::string path);
 
     // Pollers never touch MediaCodec, AAudio or GL.
     std::atomic<double> position{}, duration{};
@@ -39,6 +41,7 @@ private:
     int64_t surfaceGeneration_{};
     bool attached_{};
     host::Playback<Media> playback_;
+    sk_sp<SkImage> idle_;
     std::unique_ptr<Graphics> graphics_;
     FrameLoop loop_;
 };
