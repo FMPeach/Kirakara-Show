@@ -952,7 +952,7 @@ if(KIRAKARA_BUILD_SKIA)
             "-framework CoreText"
             "-framework ImageIO")
     elseif(ANDROID)
-        message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Android font platform backend (src/skia/platform/font_platform_android.cpp) is not implemented yet")
+        set(_kirakara_skia_platform_sources src/skia/platform/font_platform_android.cpp)
     elseif(UNIX)
         message(FATAL_ERROR "KIRAKARA_BUILD_SKIA Linux font platform backend (src/skia/platform/font_platform_linux.cpp) is not implemented yet")
     else()

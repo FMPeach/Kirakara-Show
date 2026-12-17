@@ -13,8 +13,9 @@ if (-not (Test-Path -LiteralPath $headers)) {
     if ($LASTEXITCODE) { throw 'Skia checkout failed.' }
 }
 if ((git -C $headers rev-parse HEAD) -ne $revision) { throw 'Unexpected Skia revision.' }
-if (-not (Test-Path -LiteralPath (Join-Path $headers 'modules/skshaper/include/SkShaper.h'))) {
-    git -C $headers sparse-checkout set include modules/skshaper/include modules/skunicode/include
+if (-not (Test-Path -LiteralPath (Join-Path $headers 'modules/skshaper/include/SkShaper.h')) -or
+    -not (Test-Path -LiteralPath (Join-Path $headers 'modules/skcms/src/skcms_public.h'))) {
+    git -C $headers sparse-checkout set include modules/skshaper/include modules/skunicode/include modules/skcms
     if ($LASTEXITCODE) { throw 'Skia headers unavailable.' }
 }
 if (-not (Test-Path -LiteralPath $tarball)) {
