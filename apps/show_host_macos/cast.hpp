@@ -15,7 +15,7 @@ public:
 
     Cast();
     ~Cast();
-    bool start(uint16_t port, Render render, ReadAudio read);
+    bool start(uint16_t port, Render render, ReadAudio read, std::function<void()> on_failure);
     uint16_t port() const;
 
 private:

@@ -91,7 +91,7 @@ struct Cast::Impl {
         return true;
     }
 
-    void run(const Render& render, const ReadAudio& read) {
+    void run(const Render& render, const ReadAudio& read, const std::function<void()>& on_failure) {
         const auto start = Clock::now();
         using Ticks = std::chrono::duration<int64_t, std::ratio<1, 90000>>;
         int64_t next_video = 0;
@@ -118,13 +118,14 @@ struct Cast::Impl {
             }
         }
         http.stop();
+        if (running.exchange(false)) on_failure();
     }
 };
 
 Cast::Cast() : impl_(std::make_unique<Impl>()) {}
 Cast::~Cast() = default;
 
-bool Cast::start(uint16_t port, Render render, ReadAudio read) {
+bool Cast::start(uint16_t port, Render render, ReadAudio read, std::function<void()> on_failure) {
     auto* state = impl_.get();
     auto output = [state](std::vector<uint8_t> data, int64_t pts, bool keyframe) {
         std::lock_guard lock(state->mutex);
@@ -135,7 +136,8 @@ bool Cast::start(uint16_t port, Render render, ReadAudio read) {
     if (!state->prepare_audio() || !state->video.start(1920, 1080, 30, output) ||
         !state->http.start(port)) return false;
     state->running = true;
-    state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read));
+    state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read),
+                                std::move(on_failure));
     return true;
 }
 

@@ -111,11 +111,36 @@ struct Host {
     skia::HudActionEvent action;
     skia::AnnouncementText announcement;
     nw_path_monitor_t monitor{};
+    dispatch_queue_t lan_queue = dispatch_queue_create("com.kirakara.host.lan", DISPATCH_QUEUE_SERIAL);
+    bool monitor_started{};
     LanCallback callback{};
     void* context{};
     uint64_t network_revision{};
     bool hold_previous{};
     bool closed{};
+
+    void set_lan_callback(LanCallback next, void* next_context) {
+        auto update = ^{
+            std::lock_guard lock(mutex);
+            if (closed && next) return;
+            callback = next;
+            context = next_context;
+            if (next && !monitor_started) {
+                monitor_started = true;
+                nw_path_monitor_start(monitor);
+            }
+        };
+        if (dispatch_get_specific(this)) {
+            update();
+        } else {
+            dispatch_sync(lan_queue, update);
+        }
+    }
+
+    std::unique_ptr<Cast> take_cast() {
+        if (cast && playback.media) playback.media->set_casting(false);
+        return std::move(cast);
+    }
 
     bool load(const host::Program& program, bool seamless) {
         std::shared_ptr<Prepared> next;
@@ -138,7 +163,7 @@ struct Host {
         hold_previous = seamless && video.pixels && next->media->width() > 0;
         video.reset();
         playback.replace(next->media);
-        if (cast) playback.media->set_casting(true);
+        if (cast && cast->port()) playback.media->set_casting(true);
         stage = std::move(next->stage);
         return true;
     }
@@ -223,15 +248,23 @@ void* show_host_create() {
         return host ? host->render(true) : nullptr;
     });
     h->monitor = nw_path_monitor_create();
-    nw_path_monitor_set_queue(h->monitor, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_queue_set_specific(h->lan_queue, h.get(), h.get(), nullptr);
+    nw_path_monitor_set_queue(h->monitor, h->lan_queue);
     nw_path_monitor_set_update_handler(h->monitor, ^(nw_path_t path) {
-        if (auto host = weak.lock()) {
+        auto host = weak.lock();
+        if (!host) return;
+        LanCallback callback;
+        void* context;
+        uint64_t revision;
+        {
             std::lock_guard lock(host->mutex);
-            const bool available = nw_path_get_status(path) == nw_path_status_satisfied;
-            if (host->callback) host->callback(host->context, ++host->network_revision, available);
+            if (host->closed || !host->callback) return;
+            callback = host->callback;
+            context = host->context;
+            revision = ++host->network_revision;
         }
+        callback(context, revision, nw_path_get_status(path) == nw_path_status_satisfied);
     });
-    nw_path_monitor_start(h->monitor);
     std::lock_guard lock(registry_mutex);
     void* handle = reinterpret_cast<void*>(++next_id);
     registry.emplace(handle, std::move(h));
@@ -247,13 +280,15 @@ void show_host_destroy(void* handle) {
         h = std::move(node.mapped());
     }
     std::unique_ptr<Cast> cast;
-    std::lock_guard lock(h->mutex);
-    h->closed = true;
-    cast = std::move(h->cast);
-    h->callback = nullptr;
-    nw_path_monitor_cancel(h->monitor);
-    h->audience->set_visible(false);
-    h->playback.stop();
+    {
+        std::lock_guard lock(h->mutex);
+        h->closed = true;
+        cast = std::move(h->cast);
+        h->audience->set_visible(false);
+        h->playback.stop();
+    }
+    h->set_lan_callback(nullptr, nullptr);
+    if (h->monitor_started) nw_path_monitor_cancel(h->monitor);
 }
 
 bool show_host_start_cast_stream(void* handle, uint16_t port) {
@@ -270,11 +305,24 @@ bool show_host_start_cast_stream(void* handle, uint16_t port) {
             if (auto media = current->playback.media) media->read_cast_audio(samples, frames);
         }
     };
-    auto cast = std::make_unique<Cast>();
+    auto on_failure = [handle] {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            access_host(handle, [](Host& h) {
+                if (h.cast && !h.cast->port()) return h.take_cast();
+                return std::unique_ptr<Cast>{};
+            });
+        });
+    };
+    std::unique_ptr<Cast> expired;
     std::lock_guard lock(host->mutex);
     if (host->closed) return false;
-    if (host->cast) return host->cast->port() && (!port || host->cast->port() == port);
-    if (!cast->start(port, std::move(render), std::move(audio))) return false;
+    if (host->cast) {
+        const auto active_port = host->cast->port();
+        if (active_port) return !port || active_port == port;
+        expired = host->take_cast();
+    }
+    auto cast = std::make_unique<Cast>();
+    if (!cast->start(port, std::move(render), std::move(audio), on_failure)) return false;
     host->cast = std::move(cast);
     if (host->playback.media) host->playback.media->set_casting(true);
     return true;
@@ -285,10 +333,7 @@ uint16_t show_host_get_cast_stream_port(void* handle) {
 }
 
 void show_host_stop_cast_stream(void* handle) {
-    access_host(handle, [](Host& h) {
-        if (h.cast && h.playback.media) h.playback.media->set_casting(false);
-        return std::move(h.cast);
-    });
+    access_host(handle, [](Host& h) { return h.take_cast(); });
 }
 
 bool show_host_load_with_options(void* handle, Text video, Text lyric, Text vocal,
@@ -416,7 +461,7 @@ void show_host_set_stage_window_rect(void* handle, int x, int y, unsigned w, uns
 }
 
 void show_host_set_lan_state_callback(void* handle, LanCallback callback, void* context) {
-    access_host(handle, [=](Host& h) { h.callback = callback; h.context = context; });
+    if (auto host = lookup(handle)) host->set_lan_callback(callback, context);
 }
 
 bool show_host_set_audience_hud_state(void* handle, const HudInput* input) {
