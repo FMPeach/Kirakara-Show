@@ -1,17 +1,10 @@
-# 在 GitHub 构建 Show DLL
+# 在 GitHub 构建 Show 宿主
 
-main 提供独立的 DLL 构建，不创建 Release，也不修改源码或版本。`Actions-Test` 仍可用于测试工作流。
+打开 **Actions → 构建Show DLL → Run workflow**，选择分支后运行。默认使用 `main`。
+也可以在 `main` 或 `Actions-Test` 修改 `config/actions-build.json` 的 `request` 并推送来触发构建。
 
-在 main 或 `Actions-Test` 修改 `config/actions-build.json` 的 `request`（每次换一个值）并推送，即可请求一次构建。成功后不需要将它改回。普通代码提交不会自动构建。
+一次运行会分别构建 Windows x64、Android arm64-v8a 和 macOS arm64。
+按[平台与附件名称](../README.md#获取-app-使用的宿主库)下载所需的一份，解压后保留库和
+`component-manifest.json`。清单记录了目标平台、源码提交、构建编号、文件大小与 SHA-256。
 
-也可以在 Actions 的「Show DLL 构建测试」里点击 **Run workflow**，选择 main 或其他需要的分支。App 默认使用 main 最近一次成功构建的附件。
-
-成功的附件名为 `kirakara-show-windows-x64`，包含 `libshow_host.dll` 和记录提交、构建编号、文件哈希的 `component-manifest.json`，保留 7 天。App 可以直接消费此附件，不需要 Show 发版。附件过期后需重新构建。
-
-本地验证使用已有的 MinGW、CMake、Ninja：
-
-```powershell
-.\tools\build-actions-artifact.ps1
-```
-
-脚本编译 DLL，运行六组不需要显卡或媒体素材的单元测试，并检查现有 C ABI。不把云端构建通过当作真实投屏、显卡性能或实体双屏验收。
+附件保留 7 天。过期后可以重新运行工作流，或在本机[构建宿主组件](development.md#构建宿主组件)。

@@ -1,8 +1,8 @@
 # 宿主集成指南
 
-Windows 应用通过 `libshow_host.dll` 和
-[`apps/show_host/show_host_api.h`](../apps/show_host/show_host_api.h) 使用 Kirakara Show。
 应用负责界面、曲库、下载和播放队列，Show 负责播放媒体并生成最终画面。
+Windows、Android 和 macOS 的接入与输出路径见 [ShowHost 三端流程图](architecture.md#showhost)。
+下文以 Windows 的 [`show_host_api.h`](../apps/show_host/show_host_api.h) 为例。
 
 ## 1. 创建与销毁
 

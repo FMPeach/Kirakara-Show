@@ -31,13 +31,37 @@ cmake --build build
 | 平台 | 文件 |
 |---|---|
 | Windows x64 | `libshow_host.dll` |
-| [Android arm64-v8a](../apps/show_host_android/README.md) | `libshow_host.so` |
+| Android arm64-v8a | `libshow_host.so` |
 | macOS arm64 | `libshow_host.dylib` |
 
 Android 和 macOS 构建 `kirakara_host` 时，Release、RelWithDebInfo 和 MinSizeRel 会额外输出一份
 供打包的库。Android 默认只构建正常播放的宿主。
 
 Windows 下还可用 `kirakara_show_demo.exe` 调试歌词和参数，用 `kirakara_video_demo.exe` 预览视频、标题和字幕。
+
+## 构建宿主组件
+
+在 Show 根目录运行对应平台的命令。每份组件包含一个宿主库和一份记录源码版本、构建编号、
+文件大小与 SHA-256 的 `component-manifest.json`。
+
+| 平台 | 命令 | 组件目录 |
+|---|---|---|
+| Windows x64 | `.\tools\build-actions-artifact.ps1` | `build/actions-test/artifact` |
+| Android arm64-v8a | `.\tools\build-actions-artifact.ps1 -Target android-arm64-v8a` | `build/prebuilt/android-arm64-v8a` |
+| macOS arm64 | `pwsh -File tools/build-actions-artifact.ps1 -Target macos-arm64` | `build/prebuilt/macos-arm64` |
+
+- **Android**：将 `ANDROID_HOME` 指向 Android SDK，在 SDK Manager 中安装 NDK 28.2.13676358
+  和 CMake 3.22.1。目标为 Android 10（API 29）及以上的 arm64 设备。
+- **macOS**：在 Apple Silicon Mac 上准备 Xcode、CMake 和 PowerShell 7，目标系统为 macOS 13 及以上。
+
+两个平台都由脚本准备 [Skia m159.1 头文件](https://github.com/rust-skia/skia/tree/be6e1e7c0e0aa59be3cc8fd280ea479ce2c3f000)
+和 [rust-skia 静态库](https://github.com/rust-skia/skia-binaries/releases/tag/0.159.0)，
+分别使用 Ganesh GL 和 Metal。下载后校验源码版本和压缩包 SHA-256。分发时请保留
+`LICENSE_SKIA` 和相关第三方声明。
+
+在 App 的 `config/kirakara.local.json` 里指定库文件：Windows 用 `windows.showHostDll`，
+Android 用 `android.showHostSo`，macOS 用 `macos.showHostDylib`。
+Android 和 macOS 需要把 `component-manifest.json` 留在库文件旁边。
 
 ## 运行测试
 

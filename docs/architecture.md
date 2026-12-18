@@ -47,11 +47,44 @@ src/win32/
 
 ### ShowHost
 
-`libshow_host.dll` 把媒体播放、音频控制、第二屏输出和 Cast 组合成一套供应用调用的接口。
-Kirakara-App 使用的入口文件是：
+Show 在本地或 Actions 上生成各平台的宿主库和组件清单。App 构建时只取目标平台的产物。
+具体命令见[构建宿主组件](development.md#构建宿主组件)。
 
-```text
-apps/show_host/show_host_api.h
+#### Windows x64
+
+```mermaid
+flowchart LR
+  S["Show · CMake"] --> D["libshow_host.dll"]
+  D --> A["App 校验 DLL 并打包"]
+  A --> H["ShowHost · D3D11 / Direct2D"]
+  H --> P["Flutter 预览 / 实体第二屏"]
+  H --> C["Cast 投屏"]
+```
+
+#### Android arm64-v8a
+
+```mermaid
+flowchart LR
+  S["Show · NDK / CMake"] --> D["libshow_host.so"]
+  D --> A["Gradle 校验并打入 APK"]
+  A --> L["JNI 加载，Dart 核对 ABI 和实例"]
+  L --> H["MediaCodec 解码 · Skia / GLES 合成"]
+  H --> P["本机预览 Surface"]
+  H --> C["AVC 编码 Surface → Cast"]
+```
+
+本机预览由 AChoreographer 调度，输出 1280×720，最高 60 帧。投屏时复用同一条解码和合成路径，
+依次尝试 1080p60、720p60、1080p30、720p30。停止投屏后重新绑定当前预览 Surface。
+
+#### macOS arm64
+
+```mermaid
+flowchart LR
+  S["Show · CMake"] --> D["libshow_host.dylib"]
+  D --> A["Xcode 校验、嵌入 Frameworks 并签名"]
+  A --> H["ShowHost · Skia / Metal"]
+  H --> P["CVPixelBuffer 预览 / 实体第二屏"]
+  H --> C["VideoToolbox 编码 → Cast"]
 ```
 
 ## 两种输出方式

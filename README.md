@@ -3,8 +3,7 @@
 面向卡拉 OK 场景的 C++ 实时字幕与媒体输出引擎。
 
 Kirakara Show 为 [Kirakara-App](https://github.com/FMPeach/Kirakara-App) 提供歌词渲染、
-音视频播放、实体双屏和局域网投屏能力。本仓库是引擎与宿主 DLL，不是带点歌界面的完整
-KTV 应用。
+音视频播放、实体双屏和局域网投屏能力。点歌界面和应用安装包见 App 仓库。
 
 ## ✨ 功能特性
 
@@ -69,6 +68,19 @@ show_host_destroy(host);
 完整生命周期、实体 Stage、Flutter 共享画面和 Cast 接口见
 [宿主集成指南](docs/integration.md)。
 
+### 获取 App 使用的宿主库
+
+在 GitHub Actions 里打开 **构建Show DLL**，点击 **Run workflow**。按需要下载一份附件：
+
+| 平台 | Actions 附件 | 宿主库 |
+|---|---|---|
+| Windows x64 | `kirakara-show-windows-x64` | `libshow_host.dll` |
+| Android arm64-v8a | `kirakara-show-android-arm64-v8a` | `libshow_host.so` |
+| macOS Apple Silicon | `kirakara-show-macos-arm64` | `libshow_host.dylib` |
+
+解压后让 `component-manifest.json` 和库文件放在一起，再到 App 里指定路径。
+要从本地源码构建，见[开发指南](docs/development.md#构建宿主组件)。
+
 ## 项目结构
 
 ```text
@@ -111,12 +123,12 @@ Show 使用 UTF-8 KRL / LRC，支持逐字时间戳、行内注音、双注音�
 ## ⚠️ 当前范围
 
 - 完整播放、实体第二屏、Flutter 共享画面与 Cast 当前以 Windows 为实现平台
-- 当前版本只能在 Windows 上完成完整构建和播放
+- Android 和 macOS 提供 arm64 宿主，分别使用 GLES 和 Metal 输出画面
 - 本项目仍在开发中，正式接入前请同时阅读兼容性文档并运行仓库测试
 
 ## Todo
 
-- [ ] 增加 Skia 等跨平台渲染后端
+- [x] 增加 Skia 等跨平台渲染后端
 - [x] 完成二维码与报幕 Overlay 的正式绘制
 - [ ] 补全 Windows 11 新版本和更多 Intel / AMD / NVIDIA 设备验证
 - [ ] 建立与 Kirakara Player 的自动画面对比测试

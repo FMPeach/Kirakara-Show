@@ -4,7 +4,8 @@
 
 | 文档 | 内容 |
 |---|---|
-| [工作原理](architecture.md) | Show 如何把媒体和歌词变成本机画面或 Cast 视频流 |
+| [工作原理](architecture.md) | [ShowHost 三端流程图](architecture.md#showhost)、本机画面与 Cast 视频流 |
+| [Actions 构建](Actions构建.md) | 在 GitHub 上构建和下载各平台的宿主组件 |
 | [宿主集成](integration.md) | 在 Windows 应用中加载、播放、控制第二屏和启动 Cast |
 | [KRL / LRC 格式](formats.md) | 时间戳、逐字时序、注音、角色和标题配置 |
 | [配置参考](config-reference.md) | 字体、颜色、布局、淡入淡出、指示灯和角色配置 |
