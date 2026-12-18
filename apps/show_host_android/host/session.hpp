@@ -44,6 +44,7 @@ private:
     void clearFrame();
     void restorePreview();
     bool drawIdle(const host::HudLayers* hud);
+    bool drawCast(bool ready);
 
     std::atomic<uint64_t> requested_{};
     std::atomic<bool> closed_{};
@@ -55,6 +56,7 @@ private:
     std::atomic<uint64_t> castRevision_{};
     std::unique_ptr<Cast> cast_;
     int64_t lastImageNs_{};
+    sk_sp<SkImage> transitionFrame_;
     Audience audience_;
     std::unique_ptr<AudienceRenderer> hud_;
     host::Playback<Media> playback_;

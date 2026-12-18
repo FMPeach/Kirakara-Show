@@ -5,8 +5,10 @@
 #include <EGL/egl.h>
 #include <jni.h>
 #include <memory>
+#include <include/core/SkRefCnt.h>
 
 class SkCanvas;
+class SkImage;
 
 namespace kirakara::show::android {
 
@@ -22,6 +24,7 @@ public:
     bool sample(bool pending = false);
     bool canEncode() const;
     SkCanvas* begin(int videoWidth, int videoHeight, int rotation);
+    sk_sp<SkImage> snapshot();
     bool present(int64_t encoderPtsNs = -1);
     ANativeWindow* decoderTarget() const { return decoder_; }
     int width() const { return width_; }

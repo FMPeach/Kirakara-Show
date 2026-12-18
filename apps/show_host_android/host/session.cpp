@@ -17,6 +17,7 @@ void Session::close() {
     loop_.sync([this](JNIEnv*) {
         loop_.animate({});
         playback_.stop();
+        transitionFrame_.reset();
         if (cast_) graphics_->bind(nullptr);
         castPort = 0;
         cast_.reset();
@@ -92,6 +93,7 @@ bool Session::startCast(uint16_t port) {
 
 void Session::restorePreview() {
     if (!cast_) return;
+    transitionFrame_.reset();
     if (playback_.media) playback_.media->setCasting(false);
     attached_ = graphics_->bind(preview_) && preview_;
     hud_.reset();
@@ -135,10 +137,18 @@ bool Session::load(host::Program source, bool seamless) {
         if (closed_ || request != requested_ || !init(env)) return;
         auto next = std::make_shared<Media>();
         if (!cast_) loop_.animate({});
+        // The swapped EGL back buffer is undefined. Recompose once while the
+        // outgoing decoder's texture is still valid, never on steady-state ticks.
+        if (!seamless) transitionFrame_.reset();
+        else if (cast_ && playback_.media && playback_.media->ready() &&
+                 lastImageNs_ >= 0 && drawCast(true)) {
+            transitionFrame_ = graphics_->snapshot();
+        }
         playback_.stop(); // only one hardware decoder may target the external texture
         playback_.generation = request;
         tracks_ = prepared->available;
         if (!next->start(*prepared, *graphics_) || closed_ || request != requested_) {
+            transitionFrame_.reset();
             failed = true;
             tracks_ = 0;
             update();
@@ -198,6 +208,21 @@ void Session::schedule() {
     if (!closed_ && (cast_ || playback_.media)) loop_.animate([this](int64_t ns) { tick(ns); });
 }
 
+bool Session::drawCast(bool ready) {
+    if (!ready && transitionFrame_) {
+        auto* canvas = graphics_->begin(0, 0, 0);
+        if (!canvas) return false;
+        canvas->drawImage(transitionFrame_, 0, 0);
+        return true;
+    }
+    auto* media = playback_.media.get();
+    const auto layers = hud_->render(audience_, graphics_->width(), graphics_->height(),
+        {playback_.instance, playback_.discontinuity, media ? media->position() : 0.,
+         media ? media->duration() : 0., Audience::seconds(), ready,
+         ready && playback_.state == host::State::playing && !media->waiting(), ready, false});
+    return ready ? media->draw(*graphics_, playback_.offset, &layers) : drawIdle(&layers);
+}
+
 void Session::tick(int64_t vsyncNs) {
     auto* media = playback_.media.get();
     if (closed_ || (!media && !cast_)) { loop_.animate({}); return; }
@@ -205,18 +230,13 @@ void Session::tick(int64_t vsyncNs) {
     if (cast_ && !cast_->due(vsyncNs)) return;
     const bool ready = media && media->advance(*graphics_);
     if (cast_) {
-        // Pause and empty queue still produce pictures, silence and PCR.
-        // A short decoder switch can hold the previous picture. For a stalled
-        // source keep sending idle pictures so even a new receiver gets IDRs.
-        if (ready || !media || media->failed() || lastImageNs_ < 0 ||
+        if (ready || !media || media->failed()) transitionFrame_.reset();
+        // Keep emitting pictures, PCM and PCR while the next decoder primes.
+        // Ordinary seek and startup retain their original short grace period.
+        if (transitionFrame_ || ready || !media || media->failed() || lastImageNs_ < 0 ||
                 vsyncNs - lastImageNs_ >= 60000000) {
-            const auto layers = hud_->render(audience_, graphics_->width(), graphics_->height(),
-                {playback_.instance, playback_.discontinuity, media ? media->position() : 0.,
-                 media ? media->duration() : 0., Audience::seconds(), ready,
-                 ready && playback_.state == host::State::playing && !media->waiting(), ready, false});
-            const bool drawn = ready ? media->draw(*graphics_, playback_.offset, &layers) : drawIdle(&layers);
-            if (!drawn || !graphics_->present(cast_->timestampNs())) { restorePreview(); return; }
-            lastImageNs_ = ready ? vsyncNs : -1;
+            if (!drawCast(ready) || !graphics_->present(cast_->timestampNs())) { restorePreview(); return; }
+            lastImageNs_ = ready || transitionFrame_ ? vsyncNs : -1;
         }
         if (ready) media->presented();
         if (!cast_->submitAudio(ready ? media : nullptr)) { restorePreview(); return; }
@@ -265,6 +285,8 @@ void Session::stop() {
     loop_.post([this](JNIEnv*) {
         if (!cast_) loop_.animate({});
         playback_.stop();
+        transitionFrame_.reset();
+        lastImageNs_ = -1;
         failed = false;
         tracks_ = 0;
         clearFrame();

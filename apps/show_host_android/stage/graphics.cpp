@@ -5,6 +5,7 @@
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
+#include <include/core/SkImage.h>
 #include <include/core/SkSurface.h>
 #include <include/core/SkColorSpace.h>
 #include <include/gpu/ganesh/GrBackendSurface.h>
@@ -164,6 +165,13 @@ SkCanvas* Graphics::begin(int w, int h, int rotation) {
     }
     skia_->context->resetContext();
     return skia_->surface->getCanvas();
+}
+
+sk_sp<SkImage> Graphics::snapshot() {
+    auto image = skia_->surface->makeImageSnapshot();
+    // Submit the GPU copy before begin() clears the EGL framebuffer with raw GL.
+    skia_->context->flushAndSubmit();
+    return image;
 }
 
 bool Graphics::canEncode() const {
