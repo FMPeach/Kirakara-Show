@@ -21,8 +21,8 @@ struct AudienceRenderer {
     host::HudActionRenderer icons;
     host::AnnouncementRenderer ticker;
 
-    bool init() {
-        return cards.initialize() && icons.initialize() && ticker.initialize();
+    bool init(const skia::FontCollection& fonts) {
+        return cards.initialize(fonts) && icons.initialize(fonts) && ticker.initialize(fonts);
     }
     host::HudLayers render(const Audience& state, uint32_t w, uint32_t h, host::HudClockInput clock) {
         const auto presentation = controller.update(clock);

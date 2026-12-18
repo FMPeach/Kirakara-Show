@@ -12,7 +12,7 @@ namespace kirakara::show::android {
 // Owned by the render thread. Both the raster check and the GPU stage use this path.
 class Stage {
 public:
-    bool load(std::string_view project);
+    bool load(std::string_view project, const skia::FontCollection& fonts = {});
     bool draw(SkCanvas* canvas, unsigned width, unsigned height, double position);
 
 private:

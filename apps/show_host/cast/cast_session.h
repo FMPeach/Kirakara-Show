@@ -84,6 +84,7 @@ struct CastSession {
     // until submission finishes. Host loads can therefore publish the next
     // program without waiting for decoder synchronization in the old frame.
     std::atomic<std::shared_ptr<const CastProgramSnapshot>> program_snapshot;
+    kirakara::show::win32::FontCollection fonts;
     kirakara::show::win32::LyricRenderer lyric_renderer;
     kirakara::show::win32::SongTitleRenderer title_renderer;
     CastStageRenderer stage_renderer;

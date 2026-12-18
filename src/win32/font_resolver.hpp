@@ -23,6 +23,7 @@ struct ResolvedFont {
     DWRITE_FONT_SIMULATIONS layout_simulations{DWRITE_FONT_SIMULATIONS_NONE};
     bool original_family_exists{};
     bool full_face_match{};
+    bool private_family{};
     bool explicit_face{};
     bool additional_bold{};
     bool draw_bold_simulation{}; // Primary face; fallback runs are checked individually.
@@ -73,6 +74,7 @@ private:
     IDWriteFactory* factory_{};
     IDWriteFactory2* factory2_{};
     IDWriteFontCollection* collection_{};
+    IDWriteFontCollection* private_collection_{};
     std::unordered_map<std::wstring, std::unique_ptr<ResolvedFont>> cache_;
     // The retained base COM object identifies its font resource and axis values.
     std::unordered_map<IDWriteFontFace*, std::unique_ptr<OutlineFace>> outline_faces_;

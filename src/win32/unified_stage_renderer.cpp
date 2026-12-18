@@ -81,8 +81,8 @@ struct UnifiedStageRenderer::Impl {
         LyricRenderer lyrics;
         SongTitleRenderer title;
 
-        bool initialize(void* next_target) {
-            if (!next_target || !lyrics.initialize() || !title.initialize()
+        bool initialize(void* next_target, const FontCollection& fonts) {
+            if (!next_target || !lyrics.initialize(fonts) || !title.initialize(fonts)
                     || !attach(next_target)) {
                 shutdown();
                 return false;
@@ -108,6 +108,7 @@ struct UnifiedStageRenderer::Impl {
         }
     };
 
+    FontCollection fonts;
     StageOutputProfile profile;
     StageCompositor compositor;
     D3D11TextureSurface video_base_surface;
@@ -152,7 +153,7 @@ struct UnifiedStageRenderer::Impl {
                 ? target_renderers.get() : nullptr;
         }
         auto renderers = std::make_unique<TargetRenderers>();
-        if (!renderers->initialize(target)) return nullptr;
+        if (!renderers->initialize(target, fonts)) return nullptr;
         target_renderers = std::move(renderers);
         return target_renderers.get();
     }
@@ -529,6 +530,9 @@ struct UnifiedStageRenderer::Impl {
 
 UnifiedStageRenderer::UnifiedStageRenderer()
     : impl_(std::make_unique<Impl>()) {}
+UnifiedStageRenderer::UnifiedStageRenderer(const FontCollection& fonts) : UnifiedStageRenderer() {
+    impl_->fonts = fonts;
+}
 UnifiedStageRenderer::~UnifiedStageRenderer() = default;
 UnifiedStageRenderer::UnifiedStageRenderer(UnifiedStageRenderer&&) noexcept = default;
 UnifiedStageRenderer& UnifiedStageRenderer::operator=(

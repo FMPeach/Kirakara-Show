@@ -58,6 +58,10 @@ bool AacAdtsPacketizer::append_frame(const AacAdtsConfig&, const std::uint8_t* d
     return true;
 }
 
+namespace kirakara::show::skia {
+FontCollection load_font_directory(const std::string&) { return {}; }
+}
+
 namespace kirakara::show::macos {
 
 struct Media::Impl { int volume{}; };
@@ -89,7 +93,7 @@ unsigned Media::width() const { return 0; }
 CVPixelBufferRef Media::copy_frame() { return nullptr; }
 
 struct Stage::Impl {};
-Stage::Stage() = default;
+Stage::Stage(const skia::FontCollection&) {}
 Stage::~Stage() = default;
 bool Stage::load(const std::string&) { return true; }
 CVPixelBufferRef Stage::render(const Frame&) { return nullptr; }

@@ -19,6 +19,15 @@ show_host_destroy(host);
 
 每个返回成功的 handle 最后都要调用 `show_host_destroy()`。
 
+随应用分发字体时，三端都可以改用 `show_host_create_with_font_directory(path)`，
+传入以空字符结尾的 UTF-16 绝对目录路径。Show 创建时读取该目录第一层的
+`.ttf` 和 `.otf` 文件。请保留这些文件，直到销毁对应的 handle。
+
+歌词和标题按 KRL 的字体顺序查找，每个名称先查应用字体，再查系统字体。
+例如，`Noto Sans JP Medium` 可以直接匹配目录中可变字体的 500 字重。
+旧模板里的 `MotoyaLMaru W3 Mono` 也能用 `Kosugi Maru`。
+Android 和 macOS 的观众浮窗优先使用随包的 `Noto Sans SC`。
+
 ## 2. 加载歌曲
 
 ```c

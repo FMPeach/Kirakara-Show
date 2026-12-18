@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kirakara/show/win32/font_directory.hpp"
+
 #include "kirakara/show/song_title.hpp"
 
 #include <memory>
@@ -20,6 +22,7 @@ public:
     SongTitleRenderer& operator=(SongTitleRenderer&&) noexcept;
 
     [[nodiscard]] bool initialize();
+    [[nodiscard]] bool initialize(const FontCollection& fonts);
     void shutdown();
     // Drops whole-block bitmaps whose layout belongs to the previous song.
     // Reusable glyph geometry and line metrics stay warm.

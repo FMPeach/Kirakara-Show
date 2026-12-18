@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hud_state.hpp"
+#include "kirakara/show/skia/font_directory.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -55,7 +56,7 @@ public:
     HudRenderer(HudRenderer&&) noexcept;
     HudRenderer& operator=(HudRenderer&&) noexcept;
 
-    [[nodiscard]] bool initialize();
+    [[nodiscard]] bool initialize(const skia::FontCollection& fonts = {});
     void set_font_families(std::vector<std::wstring> families);
     const HudFrame& render(std::uint32_t width, std::uint32_t height,
         const HudState* state, std::shared_ptr<const HudQrImage> image,
@@ -80,7 +81,7 @@ public:
     HudActionRenderer(HudActionRenderer&&) noexcept;
     HudActionRenderer& operator=(HudActionRenderer&&) noexcept;
 
-    [[nodiscard]] bool initialize();
+    [[nodiscard]] bool initialize(const skia::FontCollection& fonts = {});
     void set_font_families(std::vector<std::wstring> families);
     [[nodiscard]] HudFrame render(std::uint32_t width, std::uint32_t height,
         const HudFrame& card, HudActionAppearance action);
@@ -103,7 +104,7 @@ public:
     AnnouncementRenderer(AnnouncementRenderer&&) noexcept;
     AnnouncementRenderer& operator=(AnnouncementRenderer&&) noexcept;
 
-    [[nodiscard]] bool initialize();
+    [[nodiscard]] bool initialize(const skia::FontCollection& fonts = {});
     void set_font_families(std::vector<std::wstring> families);
     const HudFrame& render(std::uint32_t width, std::uint32_t height,
         const AnnouncementText* text, bool enabled,

@@ -20,7 +20,7 @@ struct Prepared {
     unsigned available{};
     int64_t durationUs{};
     bool videoMaster{};
-    bool open(host::Program request);
+    bool open(host::Program request, const skia::FontCollection& fonts);
     void primeAudio();
 };
 

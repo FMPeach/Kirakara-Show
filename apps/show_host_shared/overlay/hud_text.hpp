@@ -45,8 +45,11 @@ inline HudTextLayout layout_hud_text(
     HudTextLayout out;
     if (text.empty() || font_size <= 0.0F) return out;
 
-    const std::vector<std::wstring> default_families{L"sans-serif"};
-    const auto& effective_families = families.empty() ? default_families : families;
+    static const std::vector<std::wstring> system_ui{L"sans-serif"};
+    static const std::vector<std::wstring> bundled_ui{
+        L"Noto Sans SC", L"Noto Sans CJK SC", L"PingFang SC", L"sans-serif"};
+    const auto& defaults = resolver.private_fonts() ? bundled_ui : system_ui;
+    const auto& effective_families = families.empty() ? defaults : families;
     const bool bold = weight >= 600;
     const auto& resolved = resolver.resolve(effective_families, bold);
     const SkFont primary_font = resolver.make_primary_font(resolved, font_size);

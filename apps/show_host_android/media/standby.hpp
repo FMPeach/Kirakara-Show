@@ -11,6 +11,8 @@ namespace kirakara::show::android {
 // opens the final choice. Loads never wait for a pending preparation.
 class Standby {
 public:
+    explicit Standby(const skia::FontCollection& fonts) : fonts_(fonts) {}
+
     ~Standby() {
         {
             std::lock_guard lock(mutex_);
@@ -66,7 +68,7 @@ private:
             auto request = *wanted_;
             lock.unlock();
             auto candidate = std::make_unique<Prepared>();
-            const bool ok = candidate->open(std::move(request));
+            const bool ok = candidate->open(std::move(request), fonts_);
             if (ok) candidate->primeAudio();
             lock.lock();
             if (!closing_ && seen == version_) {
@@ -78,6 +80,7 @@ private:
             lock.lock();
         }
     }
+    const skia::FontCollection fonts_;
     std::optional<host::Program> wanted_;
     std::unique_ptr<Prepared> ready_;
     uint64_t version_{};

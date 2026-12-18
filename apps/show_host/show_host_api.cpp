@@ -369,8 +369,14 @@ SHOW_HOST_API void show_host_set_lan_state_callback(ShowHostHandle handle,
 }
 
 SHOW_HOST_API ShowHostHandle show_host_create(void) {
+    return show_host_create_with_font_directory(nullptr);
+}
+
+SHOW_HOST_API ShowHostHandle show_host_create_with_font_directory(const wchar_t* directory) {
     log_line("--- show_host stage create ---");
     auto* host = new ShowHost();
+    host->fonts = kirakara::show::win32::load_font_directory(directory);
+    host->cast.fonts = host->fonts;
     host->thread.worker = std::thread(stage_thread_main, host);
     std::unique_lock lock(host->thread.ready_mutex);
     host->thread.ready_cv.wait(lock, [&] { return host->thread.ready; });

@@ -69,9 +69,9 @@ struct SongTitleRenderer::Impl {
         float height{};
     };
 
-    bool initialize() {
+    bool initialize(const FontCollection& fonts = {}) {
         if (initialized) return true;
-        if (!font_resolver.initialize()) return false;
+        if (!font_resolver.initialize(nullptr, fonts)) return false;
         initialized = true;
         return true;
     }
@@ -378,7 +378,11 @@ SongTitleRenderer::SongTitleRenderer(SongTitleRenderer&&) noexcept = default;
 SongTitleRenderer& SongTitleRenderer::operator=(SongTitleRenderer&&) noexcept = default;
 
 bool SongTitleRenderer::initialize() {
-    return impl_ && impl_->initialize();
+    return initialize({});
+}
+
+bool SongTitleRenderer::initialize(const FontCollection& fonts) {
+    return impl_ && impl_->initialize(fonts);
 }
 
 void SongTitleRenderer::shutdown() {

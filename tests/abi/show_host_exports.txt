@@ -1,8 +1,9 @@
-# Exported C ABI of show_host (47 symbols).
+# Exported C ABI of show_host (49 symbols).
 # Regenerate with: tools/show_host_abi.ps1 -Dll <dll> -Baseline <file> -Update
 # The Flutter FFI contract must stay stable across internal refactors.
 show_host_create
 show_host_create_stage_texture_source
+show_host_create_with_font_directory
 show_host_destroy
 show_host_destroy_stage_texture_source
 show_host_get_active_video_decoder_owners

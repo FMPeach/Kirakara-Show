@@ -3,7 +3,7 @@
 
 namespace kirakara::show::android {
 
-bool Prepared::open(host::Program request) {
+bool Prepared::open(host::Program request, const skia::FontCollection& fonts) {
     program = std::move(request);
     if (!program.video.empty()) {
         video = std::make_unique<Source>();
@@ -26,7 +26,7 @@ bool Prepared::open(host::Program request) {
         if (!file) return false;
         const std::string krl{std::istreambuf_iterator<char>(file), {}};
         stage = std::make_unique<Stage>();
-        if (krl.empty() || !stage->load(krl)) return false;
+        if (krl.empty() || !stage->load(krl, fonts)) return false;
     }
     return true;
 }

@@ -161,9 +161,9 @@ struct HudRenderer::Impl {
     float queue_blend_fraction{-1.0F};
     bool queue_blending{};
 
-    bool ensure_initialized() {
+    bool ensure_initialized(const skia::FontCollection& fonts = {}) {
         if (initialized) return true;
-        initialized = font_resolver.initialize();
+        initialized = font_resolver.initialize(nullptr, fonts);
         return initialized;
     }
 
@@ -237,8 +237,8 @@ HudRenderer::~HudRenderer() = default;
 HudRenderer::HudRenderer(HudRenderer&&) noexcept = default;
 HudRenderer& HudRenderer::operator=(HudRenderer&&) noexcept = default;
 
-bool HudRenderer::initialize() {
-    return impl_ && impl_->ensure_initialized();
+bool HudRenderer::initialize(const skia::FontCollection& fonts) {
+    return impl_ && impl_->ensure_initialized(fonts);
 }
 
 void HudRenderer::set_font_families(std::vector<std::wstring> families) {
@@ -252,12 +252,13 @@ void HudRenderer::reset() {
     if (!impl_) return;
     const auto transition = impl_->transition;
     const auto families = impl_->font_families;
+    const auto fonts = impl_->font_resolver.private_fonts();
     const bool was_initialized = impl_->initialized;
     impl_ = std::make_unique<Impl>();
     impl_->transition = transition;
     impl_->font_families = families;
     if (was_initialized) {
-        static_cast<void>(impl_->ensure_initialized());
+        static_cast<void>(impl_->ensure_initialized(fonts));
     }
 }
 
@@ -600,9 +601,9 @@ struct HudActionRenderer::Impl {
     std::uint32_t pixels{};
     std::uint64_t draws{};
 
-    bool ensure_initialized() {
+    bool ensure_initialized(const skia::FontCollection& fonts = {}) {
         if (initialized) return true;
-        initialized = font_resolver.initialize();
+        initialized = font_resolver.initialize(nullptr, fonts);
         return initialized;
     }
 
@@ -661,8 +662,8 @@ HudActionRenderer::~HudActionRenderer() = default;
 HudActionRenderer::HudActionRenderer(HudActionRenderer&&) noexcept = default;
 HudActionRenderer& HudActionRenderer::operator=(HudActionRenderer&&) noexcept = default;
 
-bool HudActionRenderer::initialize() {
-    return impl_ && impl_->ensure_initialized();
+bool HudActionRenderer::initialize(const skia::FontCollection& fonts) {
+    return impl_ && impl_->ensure_initialized(fonts);
 }
 
 void HudActionRenderer::set_font_families(std::vector<std::wstring> families) {
@@ -675,11 +676,12 @@ void HudActionRenderer::set_font_families(std::vector<std::wstring> families) {
 void HudActionRenderer::reset() {
     if (!impl_) return;
     const auto families = impl_->font_families;
+    const auto fonts = impl_->font_resolver.private_fonts();
     const bool was_initialized = impl_->initialized;
     impl_ = std::make_unique<Impl>();
     impl_->font_families = families;
     if (was_initialized) {
-        static_cast<void>(impl_->ensure_initialized());
+        static_cast<void>(impl_->ensure_initialized(fonts));
     }
 }
 
@@ -766,9 +768,9 @@ struct AnnouncementRenderer::Impl {
     std::uint64_t layout_count{};
     std::uint64_t draw_count{};
 
-    bool ensure_initialized() {
+    bool ensure_initialized(const skia::FontCollection& fonts = {}) {
         if (initialized) return true;
-        initialized = font_resolver.initialize();
+        initialized = font_resolver.initialize(nullptr, fonts);
         return initialized;
     }
 
@@ -856,8 +858,8 @@ AnnouncementRenderer::~AnnouncementRenderer() = default;
 AnnouncementRenderer::AnnouncementRenderer(AnnouncementRenderer&&) noexcept = default;
 AnnouncementRenderer& AnnouncementRenderer::operator=(AnnouncementRenderer&&) noexcept = default;
 
-bool AnnouncementRenderer::initialize() {
-    return impl_ && impl_->ensure_initialized();
+bool AnnouncementRenderer::initialize(const skia::FontCollection& fonts) {
+    return impl_ && impl_->ensure_initialized(fonts);
 }
 
 void AnnouncementRenderer::set_font_families(std::vector<std::wstring> families) {
@@ -872,11 +874,12 @@ void AnnouncementRenderer::set_font_families(std::vector<std::wstring> families)
 void AnnouncementRenderer::reset() {
     if (!impl_) return;
     const auto families = impl_->font_families;
+    const auto fonts = impl_->font_resolver.private_fonts();
     const bool was_initialized = impl_->initialized;
     impl_ = std::make_unique<Impl>();
     impl_->font_families = families;
     if (was_initialized) {
-        static_cast<void>(impl_->ensure_initialized());
+        static_cast<void>(impl_->ensure_initialized(fonts));
     }
 }
 

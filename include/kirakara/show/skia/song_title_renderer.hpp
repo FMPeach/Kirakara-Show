@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kirakara/show/skia/font_directory.hpp"
+
 #include "kirakara/show/renderer.hpp"
 #include "kirakara/show/song_title.hpp"
 
@@ -20,6 +22,7 @@ public:
     SongTitleRenderer& operator=(SongTitleRenderer&&) noexcept;
 
     [[nodiscard]] bool initialize();
+    [[nodiscard]] bool initialize(const FontCollection& fonts);
     void shutdown();
     void invalidate_block_cache() noexcept;
     [[nodiscard]] bool attach_target(const NativeRenderTarget& target);

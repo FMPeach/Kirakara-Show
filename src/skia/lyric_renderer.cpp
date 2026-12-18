@@ -212,9 +212,9 @@ struct LyricRenderer::Impl {
     static constexpr std::size_t kMaxTokenShapeCache = 2048;
     static constexpr std::size_t kMaxRoleImageCache = 128;
 
-    bool initialize() {
+    bool initialize(const FontCollection& fonts = {}) {
         if (initialized) return true;
-        if (!font_resolver.initialize()) return false;
+        if (!font_resolver.initialize(nullptr, fonts)) return false;
         initialized = true;
         return true;
     }
@@ -1193,7 +1193,11 @@ LyricRenderer::LyricRenderer(LyricRenderer&&) noexcept = default;
 LyricRenderer& LyricRenderer::operator=(LyricRenderer&&) noexcept = default;
 
 bool LyricRenderer::initialize() {
-    return impl_ && impl_->initialize();
+    return initialize({});
+}
+
+bool LyricRenderer::initialize(const FontCollection& fonts) {
+    return impl_ && impl_->initialize(fonts);
 }
 
 void LyricRenderer::shutdown() {

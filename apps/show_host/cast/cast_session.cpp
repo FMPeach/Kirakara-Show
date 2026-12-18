@@ -903,14 +903,14 @@ void refresh_cast_render_configuration(CastSession& cast) {
             cast.program_snapshot.load(std::memory_order_acquire);
         if (!program || !program->valid()) return;
         if (!cast.lyric_renderer_ready) {
-            cast.lyric_renderer_ready = cast.lyric_renderer.initialize();
+            cast.lyric_renderer_ready = cast.lyric_renderer.initialize(cast.fonts);
             if (!cast.lyric_renderer_ready) return;
         }
         cast.lyric_renderer.set_font_families(
             program->config->font_families);
         if (program->config->song_title.enabled
                 && !cast.title_renderer_ready) {
-            cast.title_renderer_ready = cast.title_renderer.initialize();
+            cast.title_renderer_ready = cast.title_renderer.initialize(cast.fonts);
             if (!cast.title_renderer_ready) {
                 log_line(
                     "cast title renderer unavailable; continuing without title");
@@ -965,7 +965,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
         auto& host = *context;
         if (!host.cast.lyric_renderer_ready) {
             host.cast.lyric_renderer_ready =
-                host.cast.lyric_renderer.initialize();
+                host.cast.lyric_renderer.initialize(cast.fonts);
         }
         if (!host.cast.lyric_renderer_ready) return false;
         host.cast.lyric_renderer.set_font_families(
@@ -981,7 +981,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
         if (host.playback.config.song_title.enabled
                 && !host.cast.title_renderer_ready) {
             host.cast.title_renderer_ready =
-                host.cast.title_renderer.initialize();
+                host.cast.title_renderer.initialize(cast.fonts);
             if (!host.cast.title_renderer_ready) {
                 log_line(
                     "cast title renderer unavailable; continuing without title");

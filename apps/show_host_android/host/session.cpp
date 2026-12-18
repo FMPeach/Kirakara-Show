@@ -6,7 +6,8 @@
 
 namespace kirakara::show::android {
 
-Session::Session() : loop_(jvm) {}
+Session::Session(skia::FontCollection fonts)
+    : fonts_(std::move(fonts)), standby_(fonts_), loop_(jvm) {}
 Session::~Session() { close(); }
 
 void Session::close() {
@@ -71,7 +72,7 @@ bool Session::startCast(uint16_t port) {
         loop_.sync([&](JNIEnv* env) {
             if (closed_ || revision != castRevision_ || cast_ || !init(env) || !graphics_->canEncode()) return;
             auto hud = std::make_unique<AudienceRenderer>();
-            if (!hud->init() || output->failed) return;
+            if (!hud->init(fonts_) || output->failed) return;
             if (!graphics_->bind(output->surface())) {
                 attached_ = graphics_->bind(preview_) && preview_;
                 if (attached_ && !playback_.media) clearFrame();
@@ -129,7 +130,7 @@ bool Session::load(host::Program source, bool seamless) {
     auto prepared = standby_.take(source);
     if (!prepared || (prepared->audio && prepared->audio->clock().failed)) {
         prepared = std::make_unique<Prepared>();
-        if (!prepared->open(std::move(source)) || request != requested_) return false;
+        if (!prepared->open(std::move(source), fonts_) || request != requested_) return false;
         prepared->primeAudio();
     }
     bool ok = false;

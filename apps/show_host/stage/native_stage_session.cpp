@@ -506,7 +506,7 @@ bool replace_unified_stage_renderer(ShowHost& host,
             host.native_stage.unified_stage_renderer.native_d3d_device());
     }
 
-    kirakara::show::win32::UnifiedStageRenderer replacement;
+    kirakara::show::win32::UnifiedStageRenderer replacement(host.fonts);
     if (!replacement.configure(
             profile,
             kUnifiedStageFramePoolCapacity,

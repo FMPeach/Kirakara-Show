@@ -1,12 +1,41 @@
 #include "font_resolver.hpp"
+#include "../font_directory.hpp"
 #include "synthetic_bold.hpp"
+#include "kirakara/show/win32/font_directory.hpp"
 
 #include <dwrite_3.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <string_view>
+
+namespace kirakara::show::win32 {
+
+FontCollection load_font_directory(const wchar_t* directory) {
+    using Microsoft::WRL::ComPtr;
+    if (!directory || !*directory) return {};
+    const auto files = show::detail::font_files(directory);
+    if (files.empty()) return {};
+    ComPtr<IDWriteFactory5> factory;
+    ComPtr<IDWriteFontSetBuilder1> builder;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
+            reinterpret_cast<IUnknown**>(factory.GetAddressOf())))
+            || FAILED(factory->CreateFontSetBuilder(&builder))) return {};
+    for (const auto& path : files) {
+        ComPtr<IDWriteFontFile> file;
+        if (SUCCEEDED(factory->CreateFontFileReference(path.c_str(), nullptr, &file)))
+            builder->AddFontFile(file.Get());
+    }
+    ComPtr<IDWriteFontSet> set;
+    ComPtr<IDWriteFontCollection1> fonts;
+    if (FAILED(builder->CreateFontSet(&set)) || !set->GetFontCount()
+            || FAILED(factory->CreateFontCollectionFromFontSet(set.Get(), &fonts))) return {};
+    return FontCollection(fonts.Detach(), [](IDWriteFontCollection* p) { p->Release(); });
+}
+
+} // namespace kirakara::show::win32
 
 namespace kirakara::show::win32::detail {
 namespace {
@@ -224,15 +253,15 @@ bool FontResolver::initialize(IDWriteFactory* factory,
     if (!factory) return false;
     factory_ = factory; factory_->AddRef();
     factory_->QueryInterface(IID_PPV_ARGS(&factory2_));
-    if (collection) { collection_ = collection; collection_->AddRef(); }
-    else factory_->GetSystemFontCollection(&collection_);
+    if (collection) { private_collection_ = collection; private_collection_->AddRef(); }
+    factory_->GetSystemFontCollection(&collection_);
     return collection_ != nullptr;
 }
 
 void FontResolver::reset() {
     outline_faces_.clear();
     cache_.clear();
-    release(collection_); release(factory2_); release(factory_);
+    release(private_collection_); release(collection_); release(factory2_); release(factory_);
 }
 
 const ResolvedFont& FontResolver::resolve(
@@ -245,34 +274,46 @@ const ResolvedFont& FontResolver::resolve(
     const auto original = families.empty() ? expanded.front() : families.front();
     const auto requested = trimmed(original);
     result.request = parse_font_request(original);
-    IDWriteFontFamily* primary = find_family(collection_, requested);
+    // Try the complete request (including a weight suffix or full face name)
+    // in each collection before advancing to the next family in the KRL.
+    auto lookup = [&](IDWriteFontCollection* collection, const FontRequest& request,
+                      IDWriteFont*& full_face, bool& exact) -> IDWriteFontFamily* {
+        if (!collection) return nullptr;
+        auto name = trimmed(request.requested_name);
+        if (auto* family = find_family(collection, name)) {
+            exact = true;
+            return family;
+        }
+        if (request.has_explicit_weight_suffix) {
+            if (auto* family = find_family(collection, request.family_name)) return family;
+        }
+        IDWriteFontFamily* family{};
+        full_face = find_full_face(collection, name);
+        if (full_face) full_face->GetFontFamily(&family);
+        if (!family && collection == private_collection_ && show::detail::kosugi_maru_alias(lower_ascii(name)))
+            family = find_family(collection, L"Kosugi Maru");
+        return family;
+    };
     IDWriteFont* base_font{};
+    auto* primary = lookup(private_collection_, result.request, base_font, result.original_family_exists);
+    result.private_family = primary != nullptr;
+    if (!primary) primary = lookup(collection_, result.request, base_font, result.original_family_exists);
     bool explicit_face = result.request.has_explicit_weight_suffix;
-    if (primary) {
+    if (result.original_family_exists) {
         // Exact family names win over all suffix heuristics (e.g. "Foo Light"
         // can be an independent, real family rather than a style of "Foo").
-        result.original_family_exists = true;
         result.request.family_name = requested;
         result.request.base_weight = 400;
         result.request.has_explicit_weight_suffix = false;
         explicit_face = false;
-    } else if (explicit_face) {
-        primary = find_family(collection_, result.request.family_name);
-    }
-    if (!primary) {
-        base_font = find_full_face(collection_, requested);
-        if (base_font) {
-            base_font->GetFontFamily(&primary);
-            result.request.base_weight = base_font->GetWeight();
-            result.style = base_font->GetStyle();
-            result.stretch = base_font->GetStretch();
-            result.full_face_match = true;
-            explicit_face = true;
-        } else {
-            // Preserve the original request if the stripped name is unusable;
-            // a missing Heavy name still carries its weight into fallback.
-            result.request.family_name = requested;
-        }
+    } else if (base_font) {
+        result.request.base_weight = base_font->GetWeight();
+        result.style = base_font->GetStyle();
+        result.stretch = base_font->GetStretch();
+        result.full_face_match = true;
+        explicit_face = true;
+    } else if (!primary) {
+        result.request.family_name = requested;
     }
     if (primary) {
         result.family_name = family_name(primary);
@@ -286,26 +327,28 @@ const ResolvedFont& FontResolver::resolve(
     result.layout_weight = requested_layout_weight(result.request.base_weight,
         additional_bold, explicit_face);
 
-    if (primary) append_unique(result.fallback_families, result.family_name);
+    std::vector<IDWriteFontCollection*> sources;
+    if (primary) {
+        append_unique(result.fallback_families, result.family_name);
+        sources.push_back(result.private_family ? private_collection_ : collection_);
+    }
     for (const auto& candidate : expanded) {
-        const auto name = trimmed(candidate);
-        auto* family = find_family(collection_, name);
-        if (!family) {
-            const auto parsed = parse_font_request(name);
-            if (parsed.has_explicit_weight_suffix)
-                family = find_family(collection_, parsed.family_name);
-        }
-        if (!family) {
-            if (auto* face = find_full_face(collection_, name)) {
-                face->GetFontFamily(&family); release(face);
-            }
-        }
+        const auto parsed = parse_font_request(candidate);
+        IDWriteFont* face{};
+        bool exact{};
+        auto* family = lookup(private_collection_, parsed, face, exact);
+        const bool local = family != nullptr;
+        if (!family) family = lookup(collection_, parsed, face, exact);
+        release(face);
         if (!family) continue;
         const auto canonical = family_name(family);
         append_unique(result.fallback_families, canonical);
+        if (sources.size() < result.fallback_families.size())
+            sources.push_back(local ? private_collection_ : collection_);
         if (!primary) {
             primary = family; primary->AddRef();
             result.family_name = canonical;
+            result.private_family = local;
         }
         release(family);
     }
@@ -335,14 +378,16 @@ const ResolvedFont& FontResolver::resolve(
             for (const auto& name : result.fallback_families)
                 names.push_back(name.c_str());
             const DWRITE_UNICODE_RANGE all{0, 0x10ffff};
-            const auto mapping = builder->AddMapping(&all, 1, names.data(),
-                static_cast<UINT32>(names.size()), collection_, nullptr,
-                nullptr, 1.0F);
-            if (SUCCEEDED(mapping)) {
-                if (SUCCEEDED(factory2_->GetSystemFontFallback(&system)))
-                    builder->AddMappings(system);
-                builder->CreateFontFallback(&result.fallback_);
+            for (std::size_t first = 0; first < names.size();) {
+                auto last = first + 1;
+                while (last < names.size() && sources[first] == sources[last]) ++last;
+                builder->AddMapping(&all, 1, names.data() + first,
+                    static_cast<UINT32>(last - first), sources[first], nullptr, nullptr, 1.0F);
+                first = last;
             }
+            if (SUCCEEDED(factory2_->GetSystemFontFallback(&system)))
+                builder->AddMappings(system);
+            builder->CreateFontFallback(&result.fallback_);
             release(system); release(builder);
         }
     }
@@ -369,7 +414,8 @@ IDWriteTextFormat* FontResolver::create_format(
     const ResolvedFont& font, float size) const {
     if (!factory_) return nullptr;
     IDWriteTextFormat* format{};
-    if (FAILED(factory_->CreateTextFormat(font.family_name.c_str(), collection_,
+    if (FAILED(factory_->CreateTextFormat(font.family_name.c_str(),
+            font.private_family ? private_collection_ : collection_,
             static_cast<DWRITE_FONT_WEIGHT>(font.layout_weight), font.style,
             font.stretch, size, L"zh-CN", &format))) return nullptr;
     if (font.fallback_) {
@@ -393,7 +439,9 @@ HRESULT FontResolver::outline_face_info(IDWriteFontFace* base,
         weight = face3->GetWeight(); release(face3);
     } else {
         IDWriteFont* matched{};
-        const auto hr = collection_->GetFontFromFontFace(base, &matched);
+        auto hr = collection_->GetFontFromFontFace(base, &matched);
+        if (FAILED(hr) && private_collection_)
+            hr = private_collection_->GetFontFromFontFace(base, &matched);
         if (FAILED(hr)) return hr;
         weight = matched->GetWeight(); release(matched);
     }

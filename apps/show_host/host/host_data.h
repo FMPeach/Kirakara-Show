@@ -179,6 +179,7 @@ static_assert(!std::is_copy_constructible_v<CastSession>);
 
 struct ShowHost {
     HostThreadState thread;
+    kirakara::show::win32::FontCollection fonts;
 
     HWND window{};
     // The Stage presentation surface window. It is sized to the Stage client

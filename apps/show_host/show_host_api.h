@@ -400,6 +400,10 @@ enum {
 /// Create an engine instance. Returns NULL on failure.
 SHOW_HOST_API ShowHostHandle show_host_create(void);
 
+/// Same as show_host_create, with a private directory of .ttf/.otf files.
+/// Supply an absolute UTF-16 path at creation. Missing fonts use system fallback.
+SHOW_HOST_API ShowHostHandle show_host_create_with_font_directory(const wchar_t* directory);
+
 /// Destroy and clean up the instance.
 SHOW_HOST_API void show_host_destroy(ShowHostHandle handle);
 

@@ -71,9 +71,14 @@ std::string utf8(Text text) {
 
 } // namespace
 
-HOST_API Handle show_host_create() {
+HOST_API Handle show_host_create_with_font_directory(Text directory) {
     if (!jvm) return nullptr;
-    return reinterpret_cast<Handle>(publish(std::make_shared<Session>()));
+    auto fonts = skia::load_font_directory(utf8(directory));
+    return reinterpret_cast<Handle>(publish(std::make_shared<Session>(std::move(fonts))));
+}
+
+HOST_API Handle show_host_create() {
+    return show_host_create_with_font_directory(nullptr);
 }
 
 HOST_API void show_host_destroy(Handle handle) {

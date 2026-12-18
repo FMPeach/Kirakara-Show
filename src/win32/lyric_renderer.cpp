@@ -806,12 +806,12 @@ struct PreviewRenderer {
         release(d2d);
     }
 
-    bool initialize() {
+    bool initialize(const kirakara::show::win32::FontCollection& fonts = {}) {
         const auto result = SUCCEEDED(D2D1CreateFactory(
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d))
             && SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
                 __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&dwrite)))
-            && font_resolver.initialize(dwrite)
+            && font_resolver.initialize(dwrite, fonts.get())
             && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)));
         if (result) create_round_stroke_style();
@@ -2081,7 +2081,11 @@ LyricRenderer::LyricRenderer(LyricRenderer&&) noexcept = default;
 LyricRenderer& LyricRenderer::operator=(LyricRenderer&&) noexcept = default;
 
 bool LyricRenderer::initialize() {
-    return impl_ && impl_->get().initialize();
+    return initialize({});
+}
+
+bool LyricRenderer::initialize(const FontCollection& fonts) {
+    return impl_ && impl_->get().initialize(fonts);
 }
 
 void LyricRenderer::shutdown() {

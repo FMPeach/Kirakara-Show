@@ -11,7 +11,7 @@ namespace kirakara::show::android {
 
 class Session final : public Output {
 public:
-    Session();
+    explicit Session(skia::FontCollection fonts);
     ~Session() override;
     void close();
     bool surface(ANativeWindow*, int64_t generation) override;
@@ -49,6 +49,7 @@ private:
     std::atomic<uint64_t> requested_{};
     std::atomic<bool> closed_{};
     std::atomic<unsigned> tracks_{};
+    const skia::FontCollection fonts_;
     Standby standby_;
     int64_t surfaceGeneration_{};
     bool attached_{};

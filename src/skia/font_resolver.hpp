@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kirakara/show/font_request.hpp"
+#include "kirakara/show/skia/font_directory.hpp"
 
 #include <include/core/SkFont.h>
 #include <include/core/SkFontMgr.h>
@@ -36,7 +37,8 @@ public:
     FontResolver(const FontResolver&) = delete;
     FontResolver& operator=(const FontResolver&) = delete;
 
-    bool initialize(sk_sp<SkFontMgr> font_mgr = nullptr);
+    bool initialize(sk_sp<SkFontMgr> font_mgr = nullptr, FontCollection fonts = {});
+    const FontCollection& private_fonts() const noexcept { return fonts_; }
     void reset();
 
     const ResolvedFont& resolve(const std::vector<std::wstring>& families,
@@ -55,6 +57,7 @@ public:
 
 private:
     sk_sp<SkFontMgr> font_mgr_;
+    FontCollection fonts_;
     std::uint64_t next_id_{1};
     std::unordered_map<std::string, std::unique_ptr<ResolvedFont>> cache_;
 };

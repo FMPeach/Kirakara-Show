@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../show_host_shared/overlay/hud_state.hpp"
+#include "kirakara/show/skia/font_directory.hpp"
 
 #include <CoreVideo/CoreVideo.h>
 
@@ -23,7 +24,7 @@ struct Frame {
 
 class Stage {
 public:
-    Stage();
+    explicit Stage(const skia::FontCollection& fonts = {});
     ~Stage();
 
     Stage(const Stage&) = delete;

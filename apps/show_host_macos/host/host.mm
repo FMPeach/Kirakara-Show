@@ -86,9 +86,10 @@ struct Buffer {
 };
 
 struct Prepared {
+    explicit Prepared(const skia::FontCollection& fonts) : stage(std::make_shared<Stage>(fonts)) {}
     host::Program source;
     std::shared_ptr<Media> media = std::make_shared<Media>();
-    std::shared_ptr<Stage> stage = std::make_shared<Stage>();
+    std::shared_ptr<Stage> stage;
 
     bool load() {
         return stage->load(source.lyric) &&
@@ -97,12 +98,14 @@ struct Prepared {
 };
 
 struct Host {
+    explicit Host(skia::FontCollection collection) : fonts(std::move(collection)) {}
+    const skia::FontCollection fonts;
     std::mutex mutex;
     std::mutex render_mutex;
     host::Playback<Media> playback;
     std::shared_ptr<Prepared> standby;
     uint64_t prepare_id{};
-    std::shared_ptr<Stage> idle = std::make_shared<Stage>();
+    std::shared_ptr<Stage> idle = std::make_shared<Stage>(fonts);
     std::shared_ptr<Stage> stage = idle;
     std::unique_ptr<Audience> audience;
     std::unique_ptr<Cast> cast;
@@ -154,7 +157,7 @@ struct Host {
             standby.reset();
         }
         if (!next) {
-            next = std::make_shared<Prepared>();
+            next = std::make_shared<Prepared>(fonts);
             next->source = program;
             if (!next->load()) return false;
         }
@@ -240,8 +243,8 @@ auto access_host(void* handle, Fn operation) {
 
 extern "C" {
 
-void* show_host_create() {
-    auto h = std::make_shared<Host>();
+void* show_host_create_with_font_directory(Text directory) {
+    auto h = std::make_shared<Host>(skia::load_font_directory(utf8(directory)));
     std::weak_ptr<Host> weak = h;
     h->audience = std::make_unique<Audience>([weak]() -> CVPixelBufferRef {
         auto host = weak.lock();
@@ -269,6 +272,10 @@ void* show_host_create() {
     void* handle = reinterpret_cast<void*>(++next_id);
     registry.emplace(handle, std::move(h));
     return handle;
+}
+
+void* show_host_create() {
+    return show_host_create_with_font_directory(nullptr);
 }
 
 void show_host_destroy(void* handle) {
@@ -358,7 +365,7 @@ bool show_host_prepare_next(void* handle, Text video, Text lyric, Text vocal,
         Text accompaniment, int clock) {
     auto h = lookup(handle);
     if (!h) return false;
-    auto next = std::make_shared<Prepared>();
+    auto next = std::make_shared<Prepared>(h->fonts);
     next->source = {utf8(video), utf8(lyric), utf8(vocal), utf8(accompaniment), clock};
     std::lock_guard lock(h->mutex);
     if (h->closed) return false;

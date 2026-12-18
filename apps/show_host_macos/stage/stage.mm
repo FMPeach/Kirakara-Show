@@ -113,6 +113,7 @@ sk_sp<GrDirectContext> make_metal_context(
 }
 
 struct Stage::Impl {
+    skia::FontCollection fonts;
     PreparedDocument document;
     AppConfig app_config{default_app_config()};
     skia::LyricRenderer lyric_renderer;
@@ -165,11 +166,11 @@ struct Stage::Impl {
         if (renderers_initialized) {
             return true;
         }
-        if (!lyric_renderer.initialize()
-                || !title_renderer.initialize()
-                || !hud_renderer.initialize()
-                || !hud_action_renderer.initialize()
-                || !announcement_renderer.initialize()) {
+        if (!lyric_renderer.initialize(fonts)
+                || !title_renderer.initialize(fonts)
+                || !hud_renderer.initialize(fonts)
+                || !hud_action_renderer.initialize(fonts)
+                || !announcement_renderer.initialize(fonts)) {
             return false;
         }
         apply_lyric_fonts();
@@ -563,7 +564,9 @@ struct Stage::Impl {
     }
 };
 
-Stage::Stage() : impl_(std::make_unique<Impl>()) {}
+Stage::Stage(const skia::FontCollection& fonts) : impl_(std::make_unique<Impl>()) {
+    impl_->fonts = fonts;
+}
 Stage::~Stage() = default;
 Stage::Stage(Stage&&) noexcept = default;
 Stage& Stage::operator=(Stage&&) noexcept = default;

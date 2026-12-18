@@ -1,14 +1,18 @@
 #include "font_resolver.hpp"
 #include "font_platform.hpp"
 #include "skia_common.hpp"
+#include "../font_directory.hpp"
 
+#include <include/core/SkFontParameters.h>
 #include <include/core/SkFontTypes.h>
+#include <include/core/SkString.h>
 
 #include <algorithm>
+#include <mutex>
 #include <string_view>
 #include <utility>
 
-namespace kirakara::show::skia::detail {
+namespace kirakara::show::skia {
 namespace {
 
 std::wstring lower_ascii(std::wstring value) {
@@ -17,6 +21,118 @@ std::wstring lower_ascii(std::wstring value) {
     }
     return value;
 }
+
+} // namespace
+
+// Faces belong to the host, not to a single song. Preloading and painting may
+// request the same variation concurrently. No lookup occurs on a glyph cache hit.
+class FontDirectory {
+    using Coordinate = SkFontArguments::VariationPosition::Coordinate;
+    struct Face {
+        sk_sp<SkTypeface> base;
+        int min_weight, max_weight;
+        mutable std::unordered_map<int, sk_sp<SkTypeface>> instances;
+    };
+    std::unordered_map<std::wstring, std::vector<Face>> families_;
+    mutable std::mutex mutex_;
+
+public:
+    void add(sk_sp<SkTypeface> face) {
+        if (!face) return;
+        SkString name;
+        face->getFamilyName(&name);
+        if (name.isEmpty()) return;
+        const auto chars = detail::decode_utf8_codepoints(name.c_str());
+        auto family = lower_ascii(std::wstring(chars.begin(), chars.end()));
+        int low = face->fontStyle().weight(), high = low;
+        const int count = face->getVariationDesignParameters({});
+        if (count > 0) {
+            std::vector<SkFontParameters::Variation::Axis> axes(count);
+            if (face->getVariationDesignParameters({axes.data(), axes.size()}) == count) {
+                for (const auto& axis : axes) {
+                    if (axis.tag != Coordinate::wght || axis.min > axis.max) continue;
+                    low = static_cast<int>(axis.min);
+                    high = static_cast<int>(axis.max);
+                    // Some backends expose the default named instance, e.g. JP Thin.
+                    const auto parsed = parse_font_request(family);
+                    if (parsed.has_explicit_weight_suffix && parsed.base_weight == axis.def)
+                        family = parsed.family_name;
+                    break;
+                }
+            }
+        }
+        families_[family].push_back({std::move(face), low, high, {}});
+    }
+
+    bool empty() const { return families_.empty(); }
+
+    sk_sp<SkTypeface> match(const FontRequest& request, int weight,
+                            detail::ResolvedFont* primary = nullptr) const {
+        const auto name = lower_ascii(request.requested_name);
+        auto found = families_.find(name);
+        bool explicit_face = false;
+        if (found == families_.end() && request.has_explicit_weight_suffix) {
+            found = families_.find(lower_ascii(request.family_name));
+            explicit_face = true;
+            if (primary) weight = request.base_weight;
+        }
+        if (found == families_.end() && show::detail::kosugi_maru_alias(name))
+            found = families_.find(L"kosugi maru");
+        if (found == families_.end() && name.ends_with(L" bold")) {
+            found = families_.find(name.substr(0, name.size() - 5));
+            // Only accept a real 700 instance as a full Bold face.
+            if (found == families_.end() || std::none_of(found->second.begin(), found->second.end(),
+                    [](const Face& f) { return f.min_weight <= 700 && f.max_weight >= 700; })) return {};
+            explicit_face = true;
+            weight = 700;
+        }
+        if (found == families_.end()) return {};
+        auto distance = [weight](const Face& f) {
+            return std::abs(weight - std::clamp(weight, f.min_weight, f.max_weight));
+        };
+        const auto& faces = found->second;
+        const auto& face = *std::min_element(faces.begin(), faces.end(),
+            [&](const Face& a, const Face& b) { return distance(a) < distance(b); });
+        auto result = face.base;
+        if (face.min_weight < face.max_weight) {
+            const int value = std::clamp(weight, face.min_weight, face.max_weight);
+            std::lock_guard lock(mutex_);
+            auto& instance = face.instances[value];
+            if (!instance) {
+                const Coordinate axis{Coordinate::wght, static_cast<float>(value)};
+                instance = face.base->makeClone(SkFontArguments().setVariationDesignPosition({&axis, 1}));
+                if (!instance) return {};
+            }
+            result = instance;
+        }
+        if (primary) {
+            primary->request.base_weight = explicit_face ? weight : 400;
+            if (!explicit_face) primary->request.has_explicit_weight_suffix = false;
+            primary->explicit_face = explicit_face;
+            primary->layout_weight = weight;
+            primary->font_style = SkFontStyle(weight, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant);
+            SkString family;
+            result->getFamilyName(&family);
+            primary->primary_family_utf8 = family.c_str();
+        }
+        return result;
+    }
+};
+
+FontCollection load_font_directory(const std::string& directory) {
+    const auto files = show::detail::font_files(directory);
+    if (files.empty()) return {};
+    auto manager = detail::create_platform_font_mgr();
+    if (!manager) return {};
+    auto fonts = std::make_shared<FontDirectory>();
+    for (const auto& path : files) fonts->add(manager->makeFromFile(path.c_str()));
+    return fonts->empty() ? nullptr : fonts;
+}
+
+} // namespace kirakara::show::skia
+
+namespace kirakara::show::skia::detail {
+namespace {
 
 std::wstring trimmed(std::wstring_view value) {
     const auto first = value.find_first_not_of(L" \t\r\n");
@@ -74,7 +190,8 @@ void append_unique_typeface(std::vector<sk_sp<SkTypeface>>& list,
 
 }
 
-bool FontResolver::initialize(sk_sp<SkFontMgr> font_mgr) {
+bool FontResolver::initialize(sk_sp<SkFontMgr> font_mgr, FontCollection fonts) {
+    fonts_ = std::move(fonts);
     font_mgr_ = font_mgr ? std::move(font_mgr) : create_platform_font_mgr();
     cache_.clear();
     return font_mgr_ != nullptr;
@@ -82,6 +199,7 @@ bool FontResolver::initialize(sk_sp<SkFontMgr> font_mgr) {
 
 void FontResolver::reset() {
     cache_.clear();
+    fonts_.reset();
     font_mgr_.reset();
 }
 
@@ -122,7 +240,10 @@ const ResolvedFont& FontResolver::resolve(
     const std::string stripped_utf8 = wide_to_utf8(resolved->request.family_name);
 
     sk_sp<SkTypeface> primary;
-    if (font_mgr_) {
+    if (fonts_)
+        primary = fonts_->match(resolved->request, requested_layout_weight(400, additional_bold, false),
+                                resolved.get());
+    if (font_mgr_ && !primary) {
         auto exact_family = match_family(
             font_mgr_.get(), requested_utf8, SkFontStyle::Normal());
         if (exact_family) {
@@ -174,7 +295,8 @@ const ResolvedFont& FontResolver::resolve(
             for (const auto& candidate : expanded) {
                 const auto parsed = parse_font_request(candidate);
                 const auto full_name = wide_to_utf8(parsed.requested_name);
-                auto matched = match_family(font_mgr_.get(), full_name, resolved->font_style);
+                auto matched = fonts_ ? fonts_->match(parsed, resolved->layout_weight) : nullptr;
+                if (!matched) matched = match_family(font_mgr_.get(), full_name, resolved->font_style);
                 if (matched) {
                     resolved->primary_family_utf8 = full_name;
                     primary = std::move(matched);
@@ -200,7 +322,8 @@ const ResolvedFont& FontResolver::resolve(
         if (!primary) {
             primary = font_mgr_->legacyMakeTypeface(nullptr, resolved->font_style);
         }
-
+    }
+    if (font_mgr_) {
         const SkTypefaceID primary_id = primary ? primary->uniqueID() : 0;
         if (primary) {
             append_unique_typeface(resolved->typefaces, std::move(primary));
@@ -209,7 +332,8 @@ const ResolvedFont& FontResolver::resolve(
         for (const auto& candidate : expanded) {
             const auto parsed = parse_font_request(candidate);
             const auto full_name = wide_to_utf8(parsed.requested_name);
-            auto matched = match_family(font_mgr_.get(), full_name, resolved->font_style);
+            auto matched = fonts_ ? fonts_->match(parsed, resolved->layout_weight) : nullptr;
+            if (!matched) matched = match_family(font_mgr_.get(), full_name, resolved->font_style);
             if (!matched && parsed.has_explicit_weight_suffix) {
                 matched = match_family(
                     font_mgr_.get(), wide_to_utf8(parsed.family_name), resolved->font_style);

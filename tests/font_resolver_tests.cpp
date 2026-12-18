@@ -1,4 +1,5 @@
 #include "../src/win32/font_resolver.hpp"
+#include "kirakara/show/win32/font_directory.hpp"
 
 #include <windows.h>
 #include <dwrite_3.h>
@@ -98,7 +99,8 @@ void test_exact_family(IDWriteFactory* factory, IDWriteFontCollection* system) {
     {
         FontResolver resolver; expect(resolver.initialize(factory, collection), "private resolver");
         const auto& result = resolver.resolve({L"Kirakara Test Light"}, false);
-        expect(result.original_family_exists, "exact family beats suffix parsing");
+        expect(result.original_family_exists && result.private_family, "exact private family beats suffix parsing");
+        expect(!resolver.resolve({L"Arial"}, false).private_family, "keep system fonts accessible");
         expect(!result.request.has_explicit_weight_suffix && result.request.base_weight == 400,
             "real family ending Light is not stripped");
         expect(result.family_name == L"Kirakara Test Light", "original family retained");
@@ -114,6 +116,43 @@ int main() {
     expect(SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown**>(&factory))), "DirectWrite factory");
     IDWriteFontCollection* collection{}; factory->GetSystemFontCollection(&collection);
+    {
+        using kirakara::show::win32::load_font_directory;
+        expect(!load_font_directory(nullptr) && !load_font_directory(L"."),
+            "empty or relative directories keep the system fonts");
+        if (const auto* path = _wgetenv(L"KIRAKARA_TEST_FONT_DIR")) {
+            auto fonts = load_font_directory(path);
+            FontResolver local;
+            expect(fonts && local.initialize(factory, fonts.get()), "load private font collection");
+            const auto& medium = local.resolve({L"Noto Sans JP Medium"}, true);
+            expect(medium.private_family && medium.layout_weight == 500 &&
+                medium.matched_weight == 500 && medium.draw_bold_simulation,
+                "private Medium retains its weight and draw-only Bold");
+            auto* format = local.create_format(medium, 22);
+            IDWriteTextLayout* layout{};
+            expect(format && SUCCEEDED(factory->CreateTextLayout(L"歌", 1, format, 200, 100, &layout)),
+                "private layout");
+            RunCollector collector(fonts.get());
+            expect(SUCCEEDED(layout->Draw(nullptr, &collector, 0, 0)) &&
+                collector.runs.size() == 1 && collector.runs.front().weight == 500,
+                "actual layout uses private Medium");
+            release(layout); release(format);
+            const auto& title = local.resolve({L"Noto Serif JP"}, true);
+            expect(title.private_family && title.matched_weight == 700, "private serif Bold");
+            const auto& legacy = local.resolve({L"MotoyaLMaru W3 Mono"}, false);
+            expect(legacy.private_family && legacy.family_name == L"Kosugi Maru", "legacy Maru alias");
+            const auto& mixed = local.resolve({L"Arial", L"Noto Sans JP"}, false);
+            format = local.create_format(mixed, 22);
+            expect(!mixed.private_family && format &&
+                SUCCEEDED(factory->CreateTextLayout(L"歌", 1, format, 200, 100, &layout)),
+                "system primary with private fallback");
+            RunCollector fallback(fonts.get());
+            expect(SUCCEEDED(layout->Draw(nullptr, &fallback, 0, 0)) && fallback.runs.size() == 1 &&
+                fallback.runs.front().family == L"Noto Sans JP", "private font supplies missing glyph");
+            release(layout); release(format);
+            std::cout << "Private fonts OK\n";
+        }
+    }
     {
         FontResolver resolver; expect(resolver.initialize(factory), "font resolver initialization");
         const auto& legacy = resolver.resolve({L"Microsoft YaHei"}, true);

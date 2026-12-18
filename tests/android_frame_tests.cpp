@@ -1,5 +1,7 @@
 #include "../apps/show_host_android/stage/stage.hpp"
 #include "font_platform.hpp"
+#include "../apps/show_host_shared/overlay/hud_text.hpp"
+#include <include/core/SkString.h>
 
 #include <include/core/SkCanvas.h>
 #include <include/core/SkSurface.h>
@@ -14,8 +16,8 @@
 using namespace kirakara::show;
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        std::cerr << "show_android_frame source.krl seconds height output.rgba\n";
+    if (argc != 5 && argc != 6) {
+        std::cerr << "show_android_frame source.krl seconds height output.rgba [test-font-directory]\n";
         return 1;
     }
     std::ifstream source(argv[1], std::ios::binary);
@@ -39,7 +41,33 @@ int main(int argc, char** argv) {
         SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kPremul_SkAlphaType),
         pixels.data(), width * 4);
     android::Stage stage;
-    if (!surface || !stage.load(text)) return 5;
+    const auto fonts = argc == 6 ? skia::load_font_directory(argv[5]) : nullptr;
+    if (argc == 6) {
+        skia::detail::FontResolver resolver;
+        if (!fonts || !resolver.initialize(mgr, fonts)) return 10;
+        struct Case { const wchar_t* request; const char* family; int weight; };
+        const Case cases[]{{L"Noto Sans JP Medium", "Noto Sans JP", 500},
+                           {L"Noto Serif JP", "Noto Serif JP", 700},
+                           {L"MotoyaLMaru W3 Mono", "Kosugi Maru", 400}};
+        for (const auto& test : cases) {
+            const auto& resolved = resolver.resolve({test.request}, true);
+            auto typeface = resolver.typeface_for_char(resolved, U'歌');
+            if (!typeface || !typeface->unicharToGlyph(U'歌')) return 11;
+            SkString family;
+            typeface->getFamilyName(&family);
+            std::cout << family.c_str() << " weight=" << typeface->fontStyle().weight() << '\n';
+            if (!family.startsWith(test.family) || typeface->fontStyle().weight() != test.weight) return 12;
+        }
+        const auto hud = host::detail::layout_hud_text(resolver, {}, L"扫码点歌", 26, 500);
+        if (hud.glyphs.size() != 4) return 13;
+        for (const auto& glyph : hud.glyphs) {
+            SkString family;
+            glyph.font.getTypeface()->getFamilyName(&family);
+            if (!glyph.glyph || !family.startsWith("Noto Sans SC")) return 14;
+        }
+        std::cout << "HUD: Noto Sans SC\n";
+    }
+    if (!surface || !stage.load(text, fonts)) return 5;
     std::vector<uint32_t> first;
     for (int pass = 0; pass < 2; ++pass) {
         std::fill(pixels.begin(), pixels.end(), 0);

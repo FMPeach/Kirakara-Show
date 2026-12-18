@@ -282,12 +282,12 @@ struct SongTitleRenderer::Impl {
         release(dwrite);
     }
 
-    bool initialize() {
+    bool initialize(const FontCollection& fonts) {
         if (dwrite) return true;
         const auto dwrite_result = DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(&dwrite));
-        if (FAILED(dwrite_result) || !font_resolver.initialize(dwrite)) {
+        if (FAILED(dwrite_result) || !font_resolver.initialize(dwrite, fonts.get())) {
             shutdown();
             return false;
         }
@@ -613,7 +613,11 @@ SongTitleRenderer::SongTitleRenderer(SongTitleRenderer&&) noexcept = default;
 SongTitleRenderer& SongTitleRenderer::operator=(SongTitleRenderer&&) noexcept = default;
 
 bool SongTitleRenderer::initialize() {
-    return impl_ && impl_->initialize();
+    return initialize({});
+}
+
+bool SongTitleRenderer::initialize(const FontCollection& fonts) {
+    return impl_ && impl_->initialize(fonts);
 }
 
 void SongTitleRenderer::shutdown() {

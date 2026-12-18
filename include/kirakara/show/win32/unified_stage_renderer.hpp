@@ -3,6 +3,7 @@
 #include "kirakara/show/config.hpp"
 #include "kirakara/show/stage_frame.hpp"
 #include "kirakara/show/stage_overlay.hpp"
+#include "kirakara/show/win32/font_directory.hpp"
 #include "kirakara/show/win32/recorded_drawing.hpp"
 #include "kirakara/show/win32/stage_compositor.hpp"
 
@@ -108,6 +109,7 @@ enum class UnifiedStageRenderResult {
 class UnifiedStageRenderer {
 public:
     UnifiedStageRenderer();
+    explicit UnifiedStageRenderer(const FontCollection& fonts);
     ~UnifiedStageRenderer();
 
     UnifiedStageRenderer(const UnifiedStageRenderer&) = delete;

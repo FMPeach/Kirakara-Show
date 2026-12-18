@@ -1,5 +1,7 @@
 #pragma once
 
+#include "kirakara/show/win32/font_directory.hpp"
+
 #include "kirakara/show/types.hpp"
 #include "kirakara/show/renderer.hpp"
 #include "kirakara/show/render_style.hpp"
@@ -22,6 +24,7 @@ public:
     LyricRenderer& operator=(LyricRenderer&&) noexcept;
 
     [[nodiscard]] bool initialize() override;
+    [[nodiscard]] bool initialize(const FontCollection& fonts);
     void shutdown() override;
 
     void set_font_family(std::wstring family) override;

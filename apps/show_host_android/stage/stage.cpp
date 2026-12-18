@@ -5,9 +5,9 @@
 
 namespace kirakara::show::android {
 
-bool Stage::load(std::string_view text) {
+bool Stage::load(std::string_view text, const skia::FontCollection& fonts) {
     if (!ready_) {
-        if (!lyric_.initialize() || !title_.initialize()) return false;
+        if (!lyric_.initialize(fonts) || !title_.initialize(fonts)) return false;
         ready_ = true;
     }
     auto parsed = parse_project_text(text, default_app_config());
