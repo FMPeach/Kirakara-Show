@@ -81,7 +81,8 @@ bool Cast::open(uint16_t port) {
     AMediaFormat_setInt32(video.get(), "bitrate", bitrate);
     AMediaFormat_setInt32(video.get(), "color-format", 0x7f000789); // COLOR_FormatSurface
     AMediaFormat_setInt32(video.get(), "frame-rate", fps);
-    AMediaFormat_setInt32(video.get(), "i-frame-interval", 1);
+    // Match the Windows half-second GOP. Audio and video are sent as they arrive.
+    AMediaFormat_setFloat(video.get(), "i-frame-interval", .5f);
     AMediaFormat_setInt32(video.get(), "max-bframes", 0);
     AMediaFormat_setInt32(video.get(), "profile", 1); // AVC Baseline
     AMediaFormat_setString(audio.get(), "mime", "audio/mp4a-latm");

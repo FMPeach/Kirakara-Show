@@ -1,6 +1,7 @@
 #include "cast_http.hpp"
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -57,6 +58,8 @@ void CastHttp::acceptLoop() {
             if (errno == EAGAIN || errno == EINTR || errno == ECONNABORTED) continue;
             break;
         }
+        const int enable = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
         bool accepted = false;
         for (auto& client : clients) {
             if (client.busy) continue;
