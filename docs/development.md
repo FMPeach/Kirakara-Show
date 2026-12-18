@@ -47,12 +47,14 @@ Windows 下还可用 `kirakara_show_demo.exe` 调试歌词和参数，用 `kirak
 | 平台 | 命令 | 组件目录 |
 |---|---|---|
 | Windows x64 | `.\tools\build-actions-artifact.ps1` | `build/actions-test/artifact` |
-| Android arm64-v8a | `.\tools\build-actions-artifact.ps1 -Target android-arm64-v8a` | `build/prebuilt/android-arm64-v8a` |
-| macOS arm64 | `pwsh -File tools/build-actions-artifact.ps1 -Target macos-arm64` | `build/prebuilt/macos-arm64` |
+| Android arm64-v8a（Ubuntu） | `./tools/build-actions-artifact.sh android-arm64-v8a` | `build/prebuilt/android-arm64-v8a` |
+| macOS arm64 | `./tools/build-actions-artifact.sh macos-arm64` | `build/prebuilt/macos-arm64` |
 
+- **Ubuntu 和 macOS**：脚本需要 Bash、Git、curl、tar、shasum 和 jq。Ubuntu 可用 `sudo apt install jq libdigest-sha-perl` 补齐 jq 和 shasum，macOS 如果缺少 jq，可用 `brew install jq` 安装。
 - **Android**：将 `ANDROID_HOME` 指向 Android SDK，在 SDK Manager 中安装 NDK 28.2.13676358
-  和 CMake 3.22.1。目标为 Android 10（API 29）及以上的 arm64 设备。
-- **macOS**：在 Apple Silicon Mac 上准备 Xcode、CMake 和 PowerShell 7，目标系统为 macOS 13 及以上。
+  和 CMake 3.22.1。目标为 Android 10（API 29）及以上的 arm64 设备。Windows 上仍可运行
+  `.\tools\build-actions-artifact.ps1 -Target android-arm64-v8a`。
+- **macOS**：在 Apple Silicon Mac 上准备 Xcode 和 CMake，目标系统为 macOS 13 及以上。
 
 两个平台都由脚本准备 [Skia m159.1 头文件](https://github.com/rust-skia/skia/tree/be6e1e7c0e0aa59be3cc8fd280ea479ce2c3f000)
 和 [rust-skia 静态库](https://github.com/rust-skia/skia-binaries/releases/tag/0.159.0)，

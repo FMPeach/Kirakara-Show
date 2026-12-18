@@ -55,8 +55,8 @@ jobs:
       - name: 准备 Android 工具链
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"'
       - name: 构建 Android 宿主
-        shell: pwsh
-        run: ./tools/build-actions-artifact.ps1 -Target android-arm64-v8a
+        shell: bash
+        run: ./tools/build-actions-artifact.sh android-arm64-v8a
       - uses: actions/upload-artifact@v4
         with:
           name: kirakara-show-android-arm64-v8a
@@ -72,8 +72,8 @@ jobs:
         with:
           persist-credentials: false
       - name: 构建 Apple Silicon 宿主
-        shell: pwsh
-        run: ./tools/build-actions-artifact.ps1 -Target macos-arm64
+        shell: bash
+        run: ./tools/build-actions-artifact.sh macos-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: kirakara-show-macos-arm64
