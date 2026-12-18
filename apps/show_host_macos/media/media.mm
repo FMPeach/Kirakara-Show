@@ -48,7 +48,6 @@ struct CallbackState {
     std::atomic<bool> audio_ended{false};
     std::atomic<bool> secondary_audio_ended{false};
     std::atomic<bool> video_drift_seek_in_flight{false};
-    std::atomic<bool> audio_drift_seek_in_flight{false};
     std::atomic<std::uint64_t> seek_generation{0};
     std::atomic<std::uint64_t> completed_video_seek_generation{0};
     std::atomic<std::uint64_t> completed_audio_seek_generation{0};
@@ -593,7 +592,7 @@ struct Media::Impl {
     bool audio_composition_mode{false};
     bool video_is_remote{false};
     bool audio_is_remote{false};
-    bool audio_paused_for_video_buffering{false};
+    bool audio_waiting_for_video{false};
     bool video_paused_for_audio_buffering{false};
 
     double video_duration{0.0};
@@ -725,7 +724,7 @@ struct Media::Impl {
         audio_composition_mode = false;
         video_is_remote = false;
         audio_is_remote = false;
-        audio_paused_for_video_buffering = false;
+        audio_waiting_for_video = false;
         video_paused_for_audio_buffering = false;
         video_duration = 0.0;
         audio_duration = 0.0;
@@ -848,50 +847,20 @@ struct Media::Impl {
         if (secondary_audio_player) [secondary_audio_player pause];
     }
 
-    void seek_separate_audio_to(double seconds, bool resume_after) {
-        if (!has_separate_audio) return;
+    void align_audio_to_video(AVPlayer* player, double duration, std::atomic<bool>& ended,
+                              CMTime video_time, CMTime host_time) {
+        if (!player || player.currentItem.status != AVPlayerItemStatusReadyToPlay) return;
+        const double seconds = CMTimeGetSeconds(video_time);
+        if (duration <= 0.0) duration = cmtime_to_seconds(player.currentItem.duration);
+        if (duration > 0.0 && seconds >= duration - 0.05) return;
+        if (player.rate != 0.0f &&
+            std::fabs(seconds - cmtime_to_seconds(player.currentTime)) <= kVideoMasterDriftThresholdSeconds) {
+            return;
+        }
         tap_state->reset_generation.fetch_add(1, std::memory_order_acq_rel);
-        const double clamped = std::max(0.0, seconds);
-        auto state = callback_state;
-        state->audio_drift_seek_in_flight.store(true, std::memory_order_release);
-        if (audio_player) {
-            const double d = audio_duration > 0.0
-                ? audio_duration
-                : (audio_item ? cmtime_to_seconds(audio_item.duration) : 0.0);
-            const double target = d > 0.0 ? std::min(clamped, d) : clamped;
-            if (target < d - 0.05 || d <= 0.0) {
-                callback_state->audio_ended.store(false, std::memory_order_release);
-            }
-            const CMTime cm = CMTimeMakeWithSeconds(target, 1000);
-            [audio_player seekToTime:cm
-                     toleranceBefore:kCMTimeZero
-                      toleranceAfter:kCMTimeZero
-                   completionHandler:^(BOOL finished) {
-                       (void)finished;
-                       if (state) {
-                           state->audio_drift_seek_in_flight.store(false, std::memory_order_release);
-                       }
-                   }];
-            if (resume_after && !callback_state->audio_ended.load(std::memory_order_acquire)) {
-                [audio_player play];
-            }
-        } else {
-            state->audio_drift_seek_in_flight.store(false, std::memory_order_release);
-        }
-        if (secondary_audio_player) {
-            const double d = secondary_audio_duration > 0.0
-                ? secondary_audio_duration
-                : (secondary_audio_item ? cmtime_to_seconds(secondary_audio_item.duration) : 0.0);
-            const double target = d > 0.0 ? std::min(clamped, d) : clamped;
-            if (target < d - 0.05 || d <= 0.0) {
-                callback_state->secondary_audio_ended.store(false, std::memory_order_release);
-            }
-            const CMTime cm = CMTimeMakeWithSeconds(target, 1000);
-            [secondary_audio_player seekToTime:cm toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
-            if (resume_after && !callback_state->secondary_audio_ended.load(std::memory_order_acquire)) {
-                [secondary_audio_player play];
-            }
-        }
+        ended.store(false, std::memory_order_release);
+        player.automaticallyWaitsToMinimizeStalling = NO;
+        [player setRate:1.0f time:video_time atHostTime:host_time];
     }
 
     void sync_players() {
@@ -911,37 +880,26 @@ struct Media::Impl {
             const AVPlayerTimeControlStatus video_status = video_player.timeControlStatus;
             if (video_status == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
                 || (video_item && video_item.status == AVPlayerItemStatusUnknown)) {
-                if (!audio_paused_for_video_buffering) {
+                if (!audio_waiting_for_video) {
                     pause_separate_audio();
-                    audio_paused_for_video_buffering = true;
+                    audio_waiting_for_video = true;
                 }
                 return;
             }
-            if (video_status == AVPlayerTimeControlStatusPlaying) {
-                const double video_time = cmtime_to_seconds([video_player currentTime]);
-                const double a_dur = current_audio_duration();
-                const bool within_audio = (a_dur <= 0.0) || (video_time < a_dur - 0.05);
-                if (audio_paused_for_video_buffering || (active_audio.rate == 0.0f && within_audio)) {
-                    audio_paused_for_video_buffering = false;
-                    if (within_audio) {
-                        seek_separate_audio_to(video_time, true);
-                    }
-                    last_sync_time = now;
-                    return;
-                }
-                if (callback_state->audio_drift_seek_in_flight.load(std::memory_order_acquire)) {
-                    return;
-                }
-                if (last_sync_time.time_since_epoch().count() != 0
-                    && now - last_sync_time < kVideoMasterSyncInterval) {
-                    return;
-                }
-                last_sync_time = now;
-                const double audio_time = cmtime_to_seconds([active_audio currentTime]);
-                if (within_audio && std::fabs(video_time - audio_time) > kVideoMasterDriftThresholdSeconds) {
-                    seek_separate_audio_to(video_time, true);
-                }
-            }
+            if (video_status != AVPlayerTimeControlStatusPlaying
+                || active_audio.currentItem.status != AVPlayerItemStatusReadyToPlay) return;
+            if (!audio_waiting_for_video && last_sync_time != std::chrono::steady_clock::time_point{}
+                && now - last_sync_time < kVideoMasterSyncInterval) return;
+
+            const CMTime video_time = video_player.currentTime;
+            if (!CMTIME_IS_NUMERIC(video_time)) return;
+            const CMTime host_time = CMClockGetTime(CMClockGetHostTimeClock());
+            last_sync_time = now;
+            audio_waiting_for_video = false;
+            align_audio_to_video(audio_player, audio_duration, callback_state->audio_ended,
+                                 video_time, host_time);
+            align_audio_to_video(secondary_audio_player, secondary_audio_duration,
+                                 callback_state->secondary_audio_ended, video_time, host_time);
             return;
         }
 
@@ -1309,7 +1267,7 @@ struct Media::Impl {
         @autoreleasepool {
             if (!loaded) return;
             wants_playing = true;
-            audio_paused_for_video_buffering = false;
+            audio_waiting_for_video = false;
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
 
@@ -1318,15 +1276,11 @@ struct Media::Impl {
                     if (!callback_state->video_ended.load(std::memory_order_acquire)) {
                         [video_player play];
                     }
-                    const bool video_waiting =
-                        video_player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
-                        || (video_item && video_item.status == AVPlayerItemStatusUnknown);
-                    if (video_waiting) {
-                        audio_paused_for_video_buffering = true;
+                    if (is_master_seek_in_flight()) {
                         pause_separate_audio();
-                    } else if (!callback_state->video_ended.load(std::memory_order_acquire)) {
-                        play_separate_audio();
+                        audio_waiting_for_video = true;
                     }
+                    sync_players();
                 } else {
                     play_separate_audio();
                     if (!callback_state->video_ended.load(std::memory_order_acquire)) {
@@ -1347,7 +1301,7 @@ struct Media::Impl {
         @autoreleasepool {
             if (!loaded) return;
             wants_playing = false;
-            audio_paused_for_video_buffering = false;
+            audio_waiting_for_video = false;
             video_paused_for_audio_buffering = false;
             if (video_player) [video_player pause];
             pause_separate_audio();
@@ -1369,7 +1323,7 @@ struct Media::Impl {
                 callback_state->seek_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
             tap_state->reset_generation.fetch_add(1, std::memory_order_acq_rel);
             last_seek_target = seconds;
-            audio_paused_for_video_buffering = false;
+            audio_waiting_for_video = false;
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
 
