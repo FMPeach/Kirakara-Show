@@ -107,9 +107,9 @@ struct Host {
     std::unique_ptr<Audience> audience;
     std::unique_ptr<Cast> cast;
     Buffer video, background;
-    skia::HudState hud;
-    skia::HudActionEvent action;
-    skia::AnnouncementText announcement;
+    host::HudState hud;
+    host::HudActionEvent action;
+    host::AnnouncementText announcement;
     nw_path_monitor_t monitor{};
     dispatch_queue_t lan_queue = dispatch_queue_create("com.kirakara.host.lan", DISPATCH_QUEUE_SERIAL);
     bool monitor_started{};
@@ -465,10 +465,10 @@ void show_host_set_lan_state_callback(void* handle, LanCallback callback, void* 
 }
 
 bool show_host_set_audience_hud_state(void* handle, const HudInput* input) {
-    if (!input || input->size < sizeof(HudInput) || input->abi != skia::kHudAbiVersion ||
-            input->count > skia::kHudMaxQueueItems || (input->count && !input->queue)) return false;
+    if (!input || input->size < sizeof(HudInput) || input->abi != host::kHudAbiVersion ||
+            input->count > host::kHudMaxQueueItems || (input->count && !input->queue)) return false;
     return access_host(handle, [input](Host& h) {
-        skia::HudState next;
+        host::HudState next;
         next.revision = input->revision;
         next.options = {bool(input->flags & 1), bool(input->flags & 2), bool(input->flags & 4)};
         next.network_wifi = input->flags & 8;
@@ -491,9 +491,9 @@ bool show_host_set_phone_order_qr_image(void* handle, const QrInput* input) {
             h.hud.qr.reset();
             return true;
         }
-        if (input->size < sizeof(QrInput) || input->abi != skia::kHudAbiVersion ||
-                !input->png || input->length > skia::kHudMaxQrBytes) return false;
-        auto image = std::make_shared<skia::HudQrImage>();
+        if (input->size < sizeof(QrInput) || input->abi != host::kHudAbiVersion ||
+                !input->png || input->length > host::kHudMaxQrBytes) return false;
+        auto image = std::make_shared<host::HudQrImage>();
         image->revision = input->revision;
         image->network_revision = h.network_revision;
         image->pixel_size = input->pixels;
@@ -509,18 +509,18 @@ bool show_host_set_stage_overlay_state(void* handle, const Overlay* input) {
     if (!input || input->size < sizeof(Overlay)) return false;
     return access_host(handle, [input](Host& h) {
         auto text = hud_text(input->announcement);
-        if (text.size() > skia::kAnnouncementMaxTextUnits) return false;
+        if (text.size() > host::kAnnouncementMaxTextUnits) return false;
         h.announcement = {input->revision, bool(input->flags & 2), std::move(text)};
         return true;
     });
 }
 
 bool show_host_notify_playback_action(void* handle, uint32_t code, uint64_t sequence) {
-    if (!code || code > uint32_t(skia::HudAction::pitch_down)) return false;
+    if (!code || code > uint32_t(host::HudAction::pitch_down)) return false;
     return access_host(handle, [=](Host& h) {
-        auto action = skia::HudAction(code);
+        auto action = host::HudAction(code);
         h.action = {action, sequence, CACurrentMediaTime(),
-            skia::is_hud_audio_action(action) && h.playback.state == host::State::paused};
+            host::is_hud_audio_action(action) && h.playback.state == host::State::paused};
         return true;
     });
 }

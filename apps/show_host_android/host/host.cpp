@@ -86,10 +86,10 @@ HOST_API void Java_moe_kirakara_app_NativeStage_retire(JNIEnv*, jobject, jlong i
 }
 
 HOST_API bool show_host_set_audience_hud_state(Handle handle, const HudInput* input) {
-    auto host = session(handle);
-    if (!host || !input || input->size < sizeof(HudInput) || input->abi != skia::kHudAbiVersion ||
-        input->count > skia::kHudMaxQueueItems || (input->count && !input->queue)) return false;
-    skia::HudState state;
+    auto sessionPtr = session(handle);
+    if (!sessionPtr || !input || input->size < sizeof(HudInput) || input->abi != host::kHudAbiVersion ||
+        input->count > host::kHudMaxQueueItems || (input->count && !input->queue)) return false;
+    host::HudState state;
     state.revision = input->revision;
     state.options = {bool(input->flags & 1), bool(input->flags & 2), bool(input->flags & 4)};
     state.network_wifi = input->flags & 8;
@@ -98,7 +98,7 @@ HOST_API bool show_host_set_audience_hud_state(Handle handle, const HudInput* in
     for (uint32_t i = 0; i < input->count; ++i)
         state.queue.push_back({wide(input->queue[i].title), wide(input->queue[i].artist)});
     if (!state.valid()) return false;
-    host->hud([state = std::move(state)](Audience& target) mutable {
+    sessionPtr->hud([state = std::move(state)](Audience& target) mutable {
         state.qr = std::move(target.hud.qr);
         target.hud = std::move(state);
     });
@@ -106,39 +106,39 @@ HOST_API bool show_host_set_audience_hud_state(Handle handle, const HudInput* in
 }
 
 HOST_API bool show_host_set_phone_order_qr_image(Handle handle, const QrInput* input) {
-    auto host = session(handle);
-    if (!host) return false;
-    std::shared_ptr<skia::HudQrImage> image;
+    auto sessionPtr = session(handle);
+    if (!sessionPtr) return false;
+    std::shared_ptr<host::HudQrImage> image;
     if (input) {
-        if (input->size < sizeof(QrInput) || input->abi != skia::kHudAbiVersion ||
-                !input->png || input->length > skia::kHudMaxQrBytes) return false;
-        image = std::make_shared<skia::HudQrImage>();
+        if (input->size < sizeof(QrInput) || input->abi != host::kHudAbiVersion ||
+                !input->png || input->length > host::kHudMaxQrBytes) return false;
+        image = std::make_shared<host::HudQrImage>();
         image->revision = image->network_revision = input->revision;
         image->pixel_size = input->pixels;
         image->modules = input->modules;
         image->png.assign(input->png, input->png + input->length);
         if (!image->valid()) return false;
     }
-    host->hud([image](Audience& target) { target.hud.qr = image; });
+    sessionPtr->hud([image](Audience& target) { target.hud.qr = image; });
     return true;
 }
 
 HOST_API bool show_host_set_stage_overlay_state(Handle handle, const Overlay* input) {
-    auto host = session(handle);
-    if (!host || !input || input->size < sizeof(Overlay)) return false;
-    skia::AnnouncementText ticker{input->revision, bool(input->flags & 2), wide(input->announcement)};
-    if (ticker.text.size() > skia::kAnnouncementMaxTextUnits) return false;
-    host->hud([text = std::move(ticker)](Audience& target) mutable { target.ticker = std::move(text); });
+    auto sessionPtr = session(handle);
+    if (!sessionPtr || !input || input->size < sizeof(Overlay)) return false;
+    host::AnnouncementText ticker{input->revision, bool(input->flags & 2), wide(input->announcement)};
+    if (ticker.text.size() > host::kAnnouncementMaxTextUnits) return false;
+    sessionPtr->hud([text = std::move(ticker)](Audience& target) mutable { target.ticker = std::move(text); });
     return true;
 }
 
 HOST_API bool show_host_notify_playback_action(Handle handle, uint32_t code, uint64_t sequence) {
     auto sessionPtr = session(handle);
-    if (!sessionPtr || !code || code > uint32_t(skia::HudAction::pitch_down)) return false;
-    const auto action = static_cast<skia::HudAction>(code);
+    if (!sessionPtr || !code || code > uint32_t(host::HudAction::pitch_down)) return false;
+    const auto action = static_cast<host::HudAction>(code);
     const bool paused = sessionPtr->state == host::State::paused;
     sessionPtr->hud([=](Audience& target) {
-        target.action = {action, sequence, Audience::seconds(), skia::is_hud_audio_action(action) && paused};
+        target.action = {action, sequence, Audience::seconds(), host::is_hud_audio_action(action) && paused};
     });
     return true;
 }

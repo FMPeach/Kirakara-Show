@@ -1,9 +1,9 @@
-#include "kirakara/show/skia/hud_state.hpp"
+#include "hud_state.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-namespace kirakara::show::skia {
+namespace kirakara::show::host {
 
 HudActionAppearance evaluate_hud_action(
         const HudActionEvent* event, double now) noexcept {

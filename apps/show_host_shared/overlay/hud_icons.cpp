@@ -15,7 +15,7 @@
 #include <string>
 #include <string_view>
 
-namespace kirakara::show::skia::detail {
+namespace kirakara::show::host::detail {
 namespace {
 
 constexpr std::array<const char*, static_cast<std::size_t>(HudIcon::count)> kSvgSources{

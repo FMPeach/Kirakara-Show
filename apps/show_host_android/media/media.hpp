@@ -1,11 +1,11 @@
 #pragma once
 
+#include "../../show_host_shared/overlay/hud_renderer.hpp"
 #include "../../show_host_shared/playback.hpp"
 #include "../audio/audio.hpp"
 #include "../stage/graphics.hpp"
 #include "../stage/stage.hpp"
 #include "video.hpp"
-#include <kirakara/show/skia/hud_renderer.hpp>
 #include <chrono>
 #include <memory>
 
@@ -41,7 +41,7 @@ public:
     bool ready() const { return ready_; }
     bool waiting() const { return video_ && video_->waiting(); }
     bool advance(Graphics& output);
-    bool draw(Graphics& output, double offset, const skia::HudLayers* hud);
+    bool draw(Graphics& output, double offset, const host::HudLayers* hud);
     void setCasting(bool active) { if (audio_) audio_->setCasting(active); }
     void pullCast(Stereo* out, int count) {
         if (audio_ && started_ && playing_ && !ended_) audio_->pullCast(out, count);

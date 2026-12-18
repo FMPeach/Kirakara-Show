@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kirakara/show/skia/hud_state.hpp"
+#include "../../show_host_shared/overlay/hud_state.hpp"
 
 #include <CoreVideo/CoreVideo.h>
 
@@ -15,10 +15,10 @@ struct Frame {
     unsigned width{};
     unsigned height{};
     bool audience{};
-    skia::HudState hud;
-    skia::HudClockInput clock;
-    skia::HudActionEvent action;
-    skia::AnnouncementText announcement;
+    host::HudState hud;
+    host::HudClockInput clock;
+    host::HudActionEvent action;
+    host::AnnouncementText announcement;
 };
 
 class Stage {

@@ -6,10 +6,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include "../show_host_shared/overlay/hud_renderer.hpp"
 #include "kirakara/show/config.hpp"
 #include "kirakara/show/lrc_parser.hpp"
 #include "kirakara/show/project_parser.hpp"
-#include "kirakara/show/skia/hud_renderer.hpp"
 #include "kirakara/show/skia/lyric_renderer.hpp"
 #include "kirakara/show/skia/song_title_renderer.hpp"
 #include "kirakara/show/song_title.hpp"
@@ -185,7 +185,7 @@ std::vector<std::uint8_t> encode_rgba8_png_bytes(const std::uint8_t* rgba,
     return result;
 }
 
-std::shared_ptr<skia::HudQrImage> make_sample_qr_image() {
+std::shared_ptr<host::HudQrImage> make_sample_qr_image() {
     constexpr std::uint32_t kQuiet = 4;
     constexpr std::uint32_t kMatrix = 21;
     constexpr std::uint32_t kModules = kMatrix + kQuiet * 2U;
@@ -236,7 +236,7 @@ std::shared_ptr<skia::HudQrImage> make_sample_qr_image() {
 
     auto png = encode_rgba8_png_bytes(pixels.data(), kSize, kSize);
     if (png.empty()) return nullptr;
-    auto qr = std::make_shared<skia::HudQrImage>();
+    auto qr = std::make_shared<host::HudQrImage>();
     qr->revision = 1;
     qr->network_revision = 1;
     qr->pixel_size = kSize;
@@ -245,7 +245,7 @@ std::shared_ptr<skia::HudQrImage> make_sample_qr_image() {
     return qr;
 }
 
-std::shared_ptr<skia::HudQrImage> load_qr_png_file(const std::string& path,
+std::shared_ptr<host::HudQrImage> load_qr_png_file(const std::string& path,
         std::uint32_t modules_hint) {
     const std::string bytes = read_file_bytes(path);
     if (bytes.size() < 24) return nullptr;
@@ -258,18 +258,18 @@ std::shared_ptr<skia::HudQrImage> load_qr_png_file(const std::string& path,
         | (static_cast<std::uint32_t>(u[21]) << 16U)
         | (static_cast<std::uint32_t>(u[22]) << 8U)
         | static_cast<std::uint32_t>(u[23]);
-    if (width == 0 || width != height || width > skia::kHudMaxQrPixels) return nullptr;
+    if (width == 0 || width != height || width > host::kHudMaxQrPixels) return nullptr;
     std::uint32_t modules = modules_hint;
-    if (modules == 0 || width % modules != 0 || modules > skia::kHudMaxQrModules) {
+    if (modules == 0 || width % modules != 0 || modules > host::kHudMaxQrModules) {
         modules = 1;
-        for (std::uint32_t candidate = 29; candidate <= skia::kHudMaxQrModules; ++candidate) {
+        for (std::uint32_t candidate = 29; candidate <= host::kHudMaxQrModules; ++candidate) {
             if (width % candidate == 0) {
                 modules = candidate;
                 break;
             }
         }
     }
-    auto qr = std::make_shared<skia::HudQrImage>();
+    auto qr = std::make_shared<host::HudQrImage>();
     qr->revision = 1;
     qr->network_revision = 1;
     qr->pixel_size = width;
@@ -285,18 +285,18 @@ enum class DemoHudMode {
     auto_cycle,
 };
 
-skia::HudAction parse_hud_action_name(std::string_view value) {
-    if (value == "play") return skia::HudAction::play;
-    if (value == "pause") return skia::HudAction::pause;
-    if (value == "replay") return skia::HudAction::replay;
-    if (value == "skip") return skia::HudAction::skip;
-    if (value == "vocal") return skia::HudAction::vocal;
-    if (value == "accompaniment") return skia::HudAction::accompaniment;
-    if (value == "volume_up") return skia::HudAction::volume_up;
-    if (value == "volume_down") return skia::HudAction::volume_down;
-    if (value == "pitch_up") return skia::HudAction::pitch_up;
-    if (value == "pitch_down") return skia::HudAction::pitch_down;
-    return skia::HudAction::none;
+host::HudAction parse_hud_action_name(std::string_view value) {
+    if (value == "play") return host::HudAction::play;
+    if (value == "pause") return host::HudAction::pause;
+    if (value == "replay") return host::HudAction::replay;
+    if (value == "skip") return host::HudAction::skip;
+    if (value == "vocal") return host::HudAction::vocal;
+    if (value == "accompaniment") return host::HudAction::accompaniment;
+    if (value == "volume_up") return host::HudAction::volume_up;
+    if (value == "volume_down") return host::HudAction::volume_down;
+    if (value == "pitch_up") return host::HudAction::pitch_up;
+    if (value == "pitch_down") return host::HudAction::pitch_down;
+    return host::HudAction::none;
 }
 
 SkColor packed_background_to_sk_color(PackedColor value) noexcept {
@@ -335,7 +335,7 @@ struct DemoOptions {
     DemoHudMode hud_mode{DemoHudMode::none};
     std::string hud_qr_path;
     std::string hud_network{"Kirakara-5G"};
-    skia::HudAction hud_action{skia::HudAction::none};
+    host::HudAction hud_action{host::HudAction::none};
     std::string hud_announcement;
 };
 
@@ -344,15 +344,15 @@ struct DemoState {
     AppConfig app_config{default_app_config()};
     skia::LyricRenderer lyric_renderer;
     skia::SongTitleRenderer title_renderer;
-    skia::HudRenderer hud_renderer;
-    skia::HudActionRenderer hud_action_renderer;
-    skia::AnnouncementRenderer announcement_renderer;
-    skia::HudController hud_controller;
-    skia::HudState hud_state;
-    std::shared_ptr<const skia::HudQrImage> hud_qr;
-    skia::AnnouncementText announcement_text;
+    host::HudRenderer hud_renderer;
+    host::HudActionRenderer hud_action_renderer;
+    host::AnnouncementRenderer announcement_renderer;
+    host::HudController hud_controller;
+    host::HudState hud_state;
+    std::shared_ptr<const host::HudQrImage> hud_qr;
+    host::AnnouncementText announcement_text;
     DemoHudMode hud_mode{DemoHudMode::none};
-    skia::HudAction hud_action{skia::HudAction::none};
+    host::HudAction hud_action{host::HudAction::none};
     bool announcement_enabled{};
     bool hud_transitions{true};
     double hud_clock{};
@@ -480,12 +480,12 @@ struct DemoState {
 
     bool hud_active() const noexcept {
         return hud_mode != DemoHudMode::none
-            || hud_action != skia::HudAction::none
+            || hud_action != host::HudAction::none
             || announcement_enabled;
     }
 
-    skia::HudLayers build_hud_layers(std::uint32_t width, std::uint32_t height) {
-        skia::HudLayers layers;
+    host::HudLayers build_hud_layers(std::uint32_t width, std::uint32_t height) {
+        host::HudLayers layers;
         if (!hud_active()) return layers;
 
         hud_state.options.qr_enabled =
@@ -494,9 +494,9 @@ struct DemoState {
             hud_mode == DemoHudMode::queue || hud_mode == DemoHudMode::auto_cycle;
         hud_state.options.announcement_enabled = announcement_enabled;
 
-        skia::HudPresentation presentation{};
+        host::HudPresentation presentation{};
         if (hud_mode == DemoHudMode::auto_cycle) {
-            presentation = hud_controller.update(skia::HudClockInput{
+            presentation = hud_controller.update(host::HudClockInput{
                 1,
                 1,
                 current_time,
@@ -521,8 +521,8 @@ struct DemoState {
         layers.card = hud_renderer.render(
             width, height, &hud_state, hud_qr, true, presentation);
 
-        if (hud_action != skia::HudAction::none) {
-            const skia::HudActionAppearance appearance{hud_action, 1.0F, false, 0.0};
+        if (hud_action != host::HudAction::none) {
+            const host::HudActionAppearance appearance{hud_action, 1.0F, false, 0.0};
             layers.action = hud_action_renderer.render(width, height, layers.card, appearance);
         }
 
@@ -541,11 +541,11 @@ struct DemoState {
             float dpi_scale) {
         if (!canvas || width == 0 || height == 0) return false;
         const bool draw_hud = hud_active();
-        skia::HudLayers layers;
+        host::HudLayers layers;
         if (draw_hud) {
             layers = build_hud_layers(width, height);
             canvas->clear(packed_background_to_sk_color(app_config.style.background));
-            if (!skia::draw_hud_below_program(canvas, layers)) return false;
+            if (!host::draw_hud_below_program(canvas, layers)) return false;
         }
         if (!lyric_renderer.attach_canvas(canvas, width, height, dpi_scale)) return false;
         const bool lyric_ok = draw_hud
@@ -560,7 +560,7 @@ struct DemoState {
             }
         }
         if (draw_hud) {
-            if (!skia::draw_hud_above_program(canvas, layers)) return false;
+            if (!host::draw_hud_above_program(canvas, layers)) return false;
         }
         return true;
     }
@@ -802,9 +802,9 @@ sk_sp<GrDirectContext> create_metal_context(id<MTLDevice> device, id<MTLCommandQ
         }
     } else if (code == 0) {
         const auto next = static_cast<std::uint32_t>(self.state->hud_action) + 1U;
-        self.state->hud_action = next > static_cast<std::uint32_t>(skia::HudAction::pitch_down)
-            ? skia::HudAction::none
-            : static_cast<skia::HudAction>(next);
+        self.state->hud_action = next > static_cast<std::uint32_t>(host::HudAction::pitch_down)
+            ? host::HudAction::none
+            : static_cast<host::HudAction>(next);
     } else if (code == 45) {
         self.state->announcement_enabled = !self.state->announcement_enabled;
         if (self.state->announcement_enabled) {

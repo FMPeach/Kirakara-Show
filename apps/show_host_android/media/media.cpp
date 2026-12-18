@@ -124,14 +124,14 @@ bool Media::advance(Graphics& output) {
     return ready_;
 }
 
-bool Media::draw(Graphics& output, double offset, const skia::HudLayers* hud) {
+bool Media::draw(Graphics& output, double offset, const host::HudLayers* hud) {
     auto* canvas = video_ ? output.begin(video_->width, video_->height, video_->rotation)
                           : output.begin(0, 0, 0);
     if (!canvas) return false;
-    if (hud && !skia::draw_hud_below_program(canvas, *hud)) return false;
+    if (hud && !host::draw_hud_below_program(canvas, *hud)) return false;
     if (stage_ && !stage_->draw(canvas, output.width(), output.height(),
             std::max(0., position_ + offset))) return false;
-    return !hud || skia::draw_hud_above_program(canvas, *hud);
+    return !hud || host::draw_hud_above_program(canvas, *hud);
 }
 
 void Media::presented() {

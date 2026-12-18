@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace kirakara::show::skia {
+namespace kirakara::show::host {
 
 inline constexpr std::uint32_t kHudAbiVersion = 1;
 inline constexpr std::size_t kHudMaxQrBytes = 4U * 1024U * 1024U;

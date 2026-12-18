@@ -1,4 +1,4 @@
-#include "kirakara/show/skia/hud_renderer.hpp"
+#include "hud_renderer.hpp"
 #include "font_resolver.hpp"
 #include "hud_icons.hpp"
 #include "hud_text.hpp"
@@ -30,7 +30,7 @@
 #include <utility>
 #include <vector>
 
-namespace kirakara::show::skia {
+namespace kirakara::show::host {
 namespace {
 
 SkColor rgba_color(U8CPU r, U8CPU g, U8CPU b, float alpha = 1.0F) noexcept {
@@ -133,7 +133,7 @@ bool draw_hud_above_program(void* skia_canvas, const HudLayers& layers) {
 }
 
 struct HudRenderer::Impl {
-    detail::FontResolver font_resolver;
+    skia::detail::FontResolver font_resolver;
     std::vector<std::wstring> font_families;
     bool initialized{};
     sk_sp<SkSurface> surface;
@@ -592,7 +592,7 @@ struct HudActionRenderer::Impl {
         std::uint64_t revision{};
     };
 
-    detail::FontResolver font_resolver;
+    skia::detail::FontResolver font_resolver;
     std::vector<std::wstring> font_families;
     bool initialized{};
     detail::HudSvgIcons icons;
@@ -742,7 +742,7 @@ HudFrame HudActionRenderer::render(std::uint32_t width, std::uint32_t height,
 }
 
 struct AnnouncementRenderer::Impl {
-    detail::FontResolver font_resolver;
+    skia::detail::FontResolver font_resolver;
     std::vector<std::wstring> font_families;
     bool initialized{};
     sk_sp<SkSurface> surface;
@@ -823,7 +823,7 @@ struct AnnouncementRenderer::Impl {
             rgba_color(14, 18, 26, 0.54F),
         };
         const std::array<SkScalar, 2> bg_stops{0.0F, 1.0F};
-        background_shader = detail::make_linear_gradient(bg_pts, bg_colors, bg_stops);
+        background_shader = skia::detail::make_linear_gradient(bg_pts, bg_colors, bg_stops);
 
         const std::array<SkPoint, 2> ink_pts{SkPoint{0.0F, 0.0F}, SkPoint{logical_width, 0.0F}};
         const std::array<SkColor, 6> ink_colors{
@@ -842,7 +842,7 @@ struct AnnouncementRenderer::Impl {
             (logical_width - 24.0F) / logical_width,
             1.0F,
         };
-        ink_shader = detail::make_linear_gradient(ink_pts, ink_colors, ink_stops);
+        ink_shader = skia::detail::make_linear_gradient(ink_pts, ink_colors, ink_stops);
         if (!background_shader || !ink_shader) return false;
 
         scale = s;

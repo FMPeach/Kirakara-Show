@@ -1,4 +1,5 @@
 #include "stage.hpp"
+#include "../../show_host_shared/overlay/hud_renderer.hpp"
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreVideo/CoreVideo.h>
@@ -7,7 +8,6 @@
 
 #include "kirakara/show/config.hpp"
 #include "kirakara/show/project_parser.hpp"
-#include "kirakara/show/skia/hud_renderer.hpp"
 #include "kirakara/show/skia/lyric_renderer.hpp"
 #include "kirakara/show/skia/song_title_renderer.hpp"
 
@@ -117,10 +117,10 @@ struct Stage::Impl {
     AppConfig app_config{default_app_config()};
     skia::LyricRenderer lyric_renderer;
     skia::SongTitleRenderer title_renderer;
-    skia::HudRenderer hud_renderer;
-    skia::HudActionRenderer hud_action_renderer;
-    skia::AnnouncementRenderer announcement_renderer;
-    skia::HudController hud_controller;
+    host::HudRenderer hud_renderer;
+    host::HudActionRenderer hud_action_renderer;
+    host::AnnouncementRenderer announcement_renderer;
+    host::HudController hud_controller;
     bool renderers_initialized{};
 
     id<MTLDevice> device{nil};
@@ -357,16 +357,16 @@ struct Stage::Impl {
         return cpu_image;
     }
 
-    skia::HudLayers build_hud_layers(
+    host::HudLayers build_hud_layers(
             const Frame& frame,
             std::uint32_t width,
             std::uint32_t height) {
-        skia::HudLayers layers;
-        skia::HudClockInput clock = frame.clock;
+        host::HudLayers layers;
+        host::HudClockInput clock = frame.clock;
         if (!std::isfinite(clock.monotonic_seconds)) {
             clock.monotonic_seconds = 0.0;
         }
-        const skia::HudPresentation presentation = hud_controller.update(clock);
+        const host::HudPresentation presentation = hud_controller.update(clock);
         const double hud_now = presentation.monotonic_seconds;
         const auto qr = (frame.hud.qr && frame.hud.qr->valid()) ? frame.hud.qr : nullptr;
         layers.card = hud_renderer.render(
@@ -376,8 +376,8 @@ struct Stage::Impl {
             qr,
             true,
             presentation);
-        const skia::HudActionAppearance appearance =
-            skia::evaluate_hud_action(&frame.action, hud_now);
+        const host::HudActionAppearance appearance =
+            host::evaluate_hud_action(&frame.action, hud_now);
         layers.action = hud_action_renderer.render(
             width,
             height,
@@ -508,11 +508,11 @@ struct Stage::Impl {
                 }
             }
 
-            skia::HudLayers hud_layers;
+            host::HudLayers hud_layers;
             if (frame.audience) {
                 hud_layers = build_hud_layers(frame, width, height);
                 canvas->resetMatrix();
-                if (!skia::draw_hud_below_program(canvas, hud_layers)) {
+                if (!host::draw_hud_below_program(canvas, hud_layers)) {
                     return nullptr;
                 }
             }
@@ -547,7 +547,7 @@ struct Stage::Impl {
 
             if (frame.audience) {
                 canvas->resetMatrix();
-                if (!skia::draw_hud_above_program(canvas, hud_layers)) {
+                if (!host::draw_hud_above_program(canvas, hud_layers)) {
                     return nullptr;
                 }
             }

@@ -43,7 +43,7 @@ private:
     void update();
     void clearFrame();
     void restorePreview();
-    bool drawIdle(const skia::HudLayers* hud);
+    bool drawIdle(const host::HudLayers* hud);
 
     std::atomic<uint64_t> requested_{};
     std::atomic<bool> closed_{};

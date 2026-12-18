@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace kirakara::show::skia::detail {
+namespace kirakara::show::host::detail {
 
 struct HudMeasuredGlyph {
     SkFont font;
@@ -35,7 +35,7 @@ struct HudTextLayout {
 };
 
 inline HudTextLayout layout_hud_text(
-        FontResolver& resolver,
+        skia::detail::FontResolver& resolver,
         const std::vector<std::wstring>& families,
         std::wstring_view text,
         float font_size,
@@ -50,12 +50,12 @@ inline HudTextLayout layout_hud_text(
     const bool bold = weight >= 600;
     const auto& resolved = resolver.resolve(effective_families, bold);
     const SkFont primary_font = resolver.make_primary_font(resolved, font_size);
-    const auto metrics = natural_metrics_from_font(primary_font, font_size);
+    const auto metrics = skia::detail::natural_metrics_from_font(primary_font, font_size);
     out.baseline = metrics.baseline;
     out.height = metrics.height;
 
-    const std::string utf8 = wide_to_utf8(text);
-    const auto codepoints = decode_utf8_codepoints(utf8);
+    const std::string utf8 = skia::detail::wide_to_utf8(text);
+    const auto codepoints = skia::detail::decode_utf8_codepoints(utf8);
 
     const auto make_glyph_entry = [&](SkUnichar cp) -> HudMeasuredGlyph {
         auto typeface = resolver.typeface_for_char(resolved, cp);
@@ -66,7 +66,7 @@ inline HudTextLayout layout_hud_text(
         const SkGlyphID glyph = typeface ? typeface->unicharToGlyph(cp) : 0;
         SkScalar adv = 0.0F;
         if (glyph != 0) {
-            font_get_width(font, glyph, adv);
+            skia::detail::font_get_width(font, glyph, adv);
         } else {
             adv = font_size * 0.5F;
         }
@@ -76,7 +76,7 @@ inline HudTextLayout layout_hud_text(
     const float half_spacing = letter_spacing * 0.5F;
     float cursor_x = 0.0F;
     for (const SkUnichar cp : codepoints) {
-        if (is_default_ignorable(cp)) continue;
+        if (skia::detail::is_default_ignorable(cp)) continue;
         auto entry = make_glyph_entry(cp);
         entry.x = cursor_x + half_spacing;
         cursor_x += entry.advance + letter_spacing;
@@ -120,7 +120,7 @@ inline void draw_hud_text_layout(
     const float baseline_y = top_y + layout.baseline;
     for (const auto& g : layout.glyphs) {
         if (g.glyph == 0) continue;
-        canvas_draw_single_glyph(
+        skia::detail::canvas_draw_single_glyph(
             canvas,
             g.glyph,
             SkPoint{x + g.x, baseline_y},
@@ -132,7 +132,7 @@ inline void draw_hud_text_layout(
 
 inline void draw_hud_text_in_rect(
         SkCanvas* canvas,
-        FontResolver& resolver,
+        skia::detail::FontResolver& resolver,
         const std::vector<std::wstring>& families,
         std::wstring_view text,
         float font_size,

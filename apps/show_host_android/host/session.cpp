@@ -160,13 +160,13 @@ void Session::clearFrame() {
     if (drawIdle(nullptr)) graphics_->present();
 }
 
-bool Session::drawIdle(const skia::HudLayers* hud) {
+bool Session::drawIdle(const host::HudLayers* hud) {
     auto* canvas = graphics_->begin(0, 0, 0);
     if (!canvas) return false;
     if (idle_) canvas->drawImageRect(idle_.get(), SkRect::MakeWH(graphics_->width(), graphics_->height()),
         SkSamplingOptions(SkFilterMode::kLinear), nullptr);
-    return !hud || (skia::draw_hud_below_program(canvas, *hud) &&
-                    skia::draw_hud_above_program(canvas, *hud));
+    return !hud || (host::draw_hud_below_program(canvas, *hud) &&
+                    host::draw_hud_above_program(canvas, *hud));
 }
 
 bool Session::setIdle(std::string path) {

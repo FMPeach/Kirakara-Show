@@ -1,13 +1,13 @@
 #pragma once
 
-#include "kirakara/show/skia/hud_state.hpp"
+#include "hud_state.hpp"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace kirakara::show::skia {
+namespace kirakara::show::host {
 
 struct HudFrame {
     const void* skia_image{};

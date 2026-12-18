@@ -23,16 +23,15 @@ if(NOT EXISTS "${KIRAKARA_SKIA_LIBRARY}" OR NOT EXISTS "${KIRAKARA_SKIA_INCLUDE_
     message(FATAL_ERROR "Missing arm64 Skia. See apps/show_host_android/README.md")
 endif()
 add_subdirectory("${show_root}" show)
+add_subdirectory("${show_root}/apps/show_host_shared/overlay" overlay)
 
 add_library(android_stage STATIC stage/stage.cpp)
 target_compile_features(android_stage PUBLIC cxx_std_20)
-target_include_directories(android_stage SYSTEM PUBLIC "${KIRAKARA_SKIA_INCLUDE_DIR}")
-target_compile_definitions(android_stage PUBLIC ${KIRAKARA_SKIA_DEFINITIONS})
 target_link_libraries(android_stage PUBLIC Kirakara::ShowSkia)
-foreach(lib skshaper skunicode_icu skunicode_core skia)
+foreach(lib skshaper skunicode_icu skunicode_core)
     target_link_libraries(android_stage PUBLIC "${KIRAKARA_SKIA_ANDROID_LIB_DIR}/lib${lib}.a")
 endforeach()
-target_link_libraries(android_stage PUBLIC EGL GLESv3 android log z)
+target_link_libraries(android_stage PUBLIC kirakara_skia_sdk EGL GLESv3 android log z)
 
 add_library(android_media STATIC
     media/source.cpp
@@ -56,7 +55,7 @@ target_sources(kirakara_host PRIVATE
     ../show_host/cast/aac_adts_packetizer.cpp
     ../show_host/cast/mpeg_ts_muxer.cpp
     ../show_host/cast/mpeg_ts_stream_buffer.cpp)
-target_link_libraries(kirakara_host PRIVATE android_stage android_media)
+target_link_libraries(kirakara_host PRIVATE kirakara_show_host_hud android_stage android_media)
 target_compile_options(kirakara_host PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_link_options(kirakara_host PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
 

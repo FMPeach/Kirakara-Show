@@ -7,7 +7,7 @@
 #include <array>
 #include <cstddef>
 
-namespace kirakara::show::skia::detail {
+namespace kirakara::show::host::detail {
 
 enum class HudIcon : std::size_t {
     wifi,
