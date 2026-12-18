@@ -9,13 +9,13 @@
 namespace kirakara::show::android {
 namespace {
 
-std::string hardwareAvc(int width, int height) {
+std::string hardwareAvc(int width, int height, int fps) {
     JNIEnv* env{};
     const bool attached = jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK;
     if (!attached && jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
-    const auto method = env->GetStaticMethodID(videoInputClass, "hardwareAvc", "(II)Ljava/lang/String;");
+    const auto method = env->GetStaticMethodID(videoInputClass, "hardwareAvc", "(III)Ljava/lang/String;");
     auto value = method ? static_cast<jstring>(env->CallStaticObjectMethod(
-        videoInputClass, method, width, height)) : nullptr;
+        videoInputClass, method, width, height, fps)) : nullptr;
     std::string result;
     if (env->ExceptionCheck()) env->ExceptionClear();
     else if (value) {
@@ -65,8 +65,9 @@ Cast::~Cast() {
     if (aac_) AMediaCodec_delete(aac_);
 }
 
-bool Cast::open(uint16_t port, int width, int height) {
-    const auto name = hardwareAvc(width, height);
+bool Cast::open(uint16_t port) {
+    const auto [width, height, fps, bitrate] = profile_;
+    const auto name = hardwareAvc(width, height, fps);
     if (name.empty()) return false;
     avc_ = AMediaCodec_createCodecByName(name.c_str());
     aac_ = AMediaCodec_createEncoderByType("audio/mp4a-latm");
@@ -77,9 +78,9 @@ bool Cast::open(uint16_t port, int width, int height) {
     AMediaFormat_setString(video.get(), "mime", "video/avc");
     AMediaFormat_setInt32(video.get(), "width", width);
     AMediaFormat_setInt32(video.get(), "height", height);
-    AMediaFormat_setInt32(video.get(), "bitrate", width == 1920 ? 6500000 : 4000000);
+    AMediaFormat_setInt32(video.get(), "bitrate", bitrate);
     AMediaFormat_setInt32(video.get(), "color-format", 0x7f000789); // COLOR_FormatSurface
-    AMediaFormat_setInt32(video.get(), "frame-rate", 30);
+    AMediaFormat_setInt32(video.get(), "frame-rate", fps);
     AMediaFormat_setInt32(video.get(), "i-frame-interval", 1);
     AMediaFormat_setInt32(video.get(), "max-bframes", 0);
     AMediaFormat_setInt32(video.get(), "profile", 1); // AVC Baseline
@@ -100,20 +101,9 @@ bool Cast::open(uint16_t port, int width, int height) {
     return true;
 }
 
-bool Cast::due(int64_t vsyncNs) {
-    if (frame_ < 0) originNs_ = vsyncNs;
-    const auto next = ((vsyncNs - originNs_ + 1000000) * 30) / 1000000000LL;
-    if (next <= frame_) return false;
-    // Drop late pictures, preserve their audio. Bound catch-up work after deep sleep.
-    debt_ = static_cast<int>(std::min<int64_t>(next - frame_, 6));
-    if (next - frame_ > 6) originNs_ = vsyncNs - (frame_ + debt_) * 1000000000LL / 30;
-    frame_ += debt_;
-    return true;
-}
-
 bool Cast::submitAudio(Media* media) {
     auto cursor = written_.load(std::memory_order_relaxed);
-    const auto n = debt_ * (sampleRate / 30);
+    const auto n = timing_.pcmFrames(sampleRate);
     if (cursor - read_ + n > capacity) return false;
     for (int left = n; left > 0;) {
         const int count = std::min<int>(left, capacity - cursor % capacity);
@@ -124,7 +114,7 @@ bool Cast::submitAudio(Media* media) {
         cursor += count;
     }
     written_.store(cursor, std::memory_order_release);
-    submitted_ = frame_;
+    submittedPts_ = timing_.pts();
     return true;
 }
 
@@ -161,7 +151,7 @@ bool Cast::packet(bool video, const uint8_t* data, size_t size, AMediaCodecBuffe
     std::vector<uint8_t> packets;
     if (video) {
         const bool key = (info.flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != 0;
-        const int64_t pts = (info.presentationTimeUs * 30 + 500000) / 1000000 * 3000;
+        const int64_t pts = timing_.encodedPts(info.presentationTimeUs);
         if (pts <= lastVideo_) return false;
         lastVideo_ = pts;
         if (!key && annexB(data, size)) {
@@ -223,7 +213,7 @@ void Cast::worker() {
     while (!closing_) {
         if (!feedAudio() || !drain(false) || !drain(true)) break;
         // Both encoders should advance even when playback is paused.
-        const auto submitted = submitted_.load() * 3000;
+        const auto submitted = submittedPts_.load();
         if (submitted - lastVideo_ > 270000 || submitted - audioOut_ * 1920 > 270000) break;
     }
     if (!closing_) failed = true;

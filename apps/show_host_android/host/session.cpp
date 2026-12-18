@@ -62,9 +62,10 @@ bool Session::startCast(uint16_t port) {
     const auto revision = ++castRevision_;
     // Codec negotiation and listening happen on the App load isolate while
     // playback is still local. Only the surface hand-off needs the GL thread.
-    for (const int width : {1920, 1280}) {
-        auto output = std::make_unique<Cast>();
-        if (!output->open(port, width, width * 9 / 16)) continue;
+    for (const auto& profile : castProfiles) {
+        if (revision != castRevision_ || closed_) break;
+        auto output = std::make_unique<Cast>(profile);
+        if (!output->open(port)) continue;
         bool accepted = false;
         loop_.sync([&](JNIEnv* env) {
             if (closed_ || revision != castRevision_ || cast_ || !init(env) || !graphics_->canEncode()) return;
@@ -85,7 +86,6 @@ bool Session::startCast(uint16_t port) {
             schedule();
         });
         if (accepted) return true;
-        if (revision != castRevision_ || closed_) break;
     }
     return false;
 }

@@ -39,6 +39,10 @@ if(KIRAKARA_BUILD_TESTS)
     target_compile_features(kirakara_show_shared_playback_tests PRIVATE cxx_std_20)
     add_test(NAME kirakara_show_shared_playback_tests COMMAND kirakara_show_shared_playback_tests)
 
+    add_executable(kirakara_show_android_cast_timing_tests tests/android_cast_timing_tests.cpp)
+    target_compile_features(kirakara_show_android_cast_timing_tests PRIVATE cxx_std_20)
+    add_test(NAME kirakara_show_android_cast_timing_tests COMMAND kirakara_show_android_cast_timing_tests)
+
     if(APPLE)
         enable_language(OBJCXX)
         add_executable(kirakara_show_macos_cast_http_tests

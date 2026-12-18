@@ -1,5 +1,6 @@
 #pragma once
 #include "cast_http.hpp"
+#include "cast_timing.hpp"
 #include "../audio/mixer.hpp"
 #include "../../show_host/cast/mpeg_ts_muxer.h"
 
@@ -16,15 +17,13 @@ class Media;
 // Single EGL output; no readback. Transport time does not follow song seeks.
 class Cast {
 public:
+    explicit Cast(CastProfile profile) : profile_(profile), timing_(profile.fps) {}
     ~Cast();
-    bool open(uint16_t port, int width, int height);
+    bool open(uint16_t port);
     ANativeWindow* surface() const { return window_; }
     uint16_t port() const { return failed ? 0 : http_.port(); }
-    bool due(int64_t vsyncNs);
-    int64_t timestampNs() const {
-        const auto pts = frame_ * 3000;
-        return (pts / 90000) * 1000000000LL + (pts % 90000) * 1000000000LL / 90000;
-    }
+    bool due(int64_t vsyncNs) { return timing_.due(vsyncNs); }
+    int64_t timestampNs() const { return timing_.timestampNs(); }
     bool submitAudio(Media* media);
     std::atomic<bool> failed{};
 
@@ -40,10 +39,10 @@ private:
     bool videoStarted_{}, audioStarted_{};
     ANativeWindow* window_{};
     std::vector<uint8_t> config_;
-    int64_t frame_{-1}, lastVideo_{-1}, audioIn_{}, audioOut_{};
-    int debt_{};
-    int64_t originNs_{};
-    std::atomic<int64_t> submitted_{-1};
+    const CastProfile profile_;
+    CastTiming timing_;
+    int64_t lastVideo_{-1}, audioIn_{}, audioOut_{};
+    std::atomic<int64_t> submittedPts_{-1};
     static constexpr size_t capacity = 16384;
     std::array<Stereo, capacity> pcm_{};
     std::atomic<uint64_t> read_{}, written_{};
