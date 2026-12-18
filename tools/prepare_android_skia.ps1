@@ -1,6 +1,6 @@
-# Download the matching upstream headers and static arm64 libraries into a local build directory.
+# Download the matching Skia headers and static Android arm64 libraries.
 [CmdletBinding()]
-param([string]$Destination = (Join-Path $PSScriptRoot '../../build-deps/android'))
+param([string]$Destination = (Join-Path $PSScriptRoot '../build-deps/android'))
 $ErrorActionPreference = 'Stop'
 $revision = 'be6e1e7c0e0aa59be3cc8fd280ea479ce2c3f000'
 $binary = 'skia-binaries-3efd44b091e3bab76a56-aarch64-linux-android-ganesh-gl-jpegd-jpege-pdf-textlayout.tar.gz'

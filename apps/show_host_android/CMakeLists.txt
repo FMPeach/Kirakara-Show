@@ -55,12 +55,16 @@ target_sources(kirakara_host PRIVATE
     ../show_host/cast/aac_adts_packetizer.cpp
     ../show_host/cast/mpeg_ts_muxer.cpp
     ../show_host/cast/mpeg_ts_stream_buffer.cpp)
+set_target_properties(kirakara_host PROPERTIES OUTPUT_NAME "show_host")
 target_link_libraries(kirakara_host PRIVATE kirakara_show_host_hud android_stage android_media)
 target_compile_options(kirakara_host PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_link_options(kirakara_host PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
 
 if(KIRAKARA_SILENT_TEST)
     target_compile_definitions(android_media PUBLIC KIRAKARA_SILENT_TEST)
+else()
+    include("${show_root}/tools/collect_host_binary.cmake")
+    kirakara_collect_host_binary(kirakara_host)
 endif()
 
 option(KIRAKARA_ANDROID_CHECKS "Build adb test binaries" OFF)

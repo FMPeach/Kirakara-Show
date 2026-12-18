@@ -806,6 +806,7 @@ if(WIN32)
             -static -static-libgcc -static-libstdc++ -Wl,--exclude-libs,ALL)
     endif()
     set_target_properties(show_host PROPERTIES
+        PREFIX "lib"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
     set(_show_distribution_notices "")
@@ -1059,12 +1060,15 @@ if(KIRAKARA_BUILD_SKIA)
                 apps/show_host_macos/host/host.mm
                 apps/show_host_macos/media/media.mm
                 apps/show_host_macos/stage/stage.mm)
+            set_target_properties(kirakara_host PROPERTIES OUTPUT_NAME "show_host")
             target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
             target_link_libraries(kirakara_host PRIVATE kirakara_macos_render
                 "-framework AVFoundation" "-framework AudioToolbox"
                 "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
                 "-framework Network" "-framework MediaToolbox" "-framework CoreImage"
                 "-framework VideoToolbox")
+            include(tools/collect_host_binary.cmake)
+            kirakara_collect_host_binary(kirakara_host)
         endif()
     endif()
 endif()

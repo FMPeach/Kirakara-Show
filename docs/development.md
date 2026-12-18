@@ -26,13 +26,18 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-主要产物位于 `build/bin/`：
+各平台的宿主库在对应平台构建后汇集到 Show 仓库的 `build/bin/`：
 
-| 文件 | 用途 |
+| 平台 | 文件 |
 |---|---|
-| `kirakara_show_demo.exe` | 歌词预览和参数调试 |
-| `kirakara_video_demo.exe` | 视频、标题和字幕组合测试 |
-| `show_host.dll` | 提供给 Kirakara-App 等宿主使用 |
+| Windows x64 | `libshow_host.dll` |
+| [Android arm64-v8a](../apps/show_host_android/README.md) | `libshow_host.so` |
+| macOS arm64 | `libshow_host.dylib` |
+
+Android 和 macOS 构建 `kirakara_host` 时，Release、RelWithDebInfo 和 MinSizeRel 会额外输出一份
+供打包的库。Android 默认只构建正常播放的宿主。
+
+Windows 下还可用 `kirakara_show_demo.exe` 调试歌词和参数，用 `kirakara_video_demo.exe` 预览视频、标题和字幕。
 
 ## 运行测试
 
@@ -119,7 +124,7 @@ show_host_start_cast_stream(host, 0);
 
 ```powershell
 .\tools\show_host_abi.ps1 `
-  -Dll .\build\bin\show_host.dll `
+  -Dll .\build\bin\libshow_host.dll `
   -Baseline .\tests\abi\show_host_exports.txt `
   -Update
 ```

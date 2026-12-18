@@ -1,6 +1,6 @@
 # 宿主集成指南
 
-Windows 应用通过 `show_host.dll` 和
+Windows 应用通过 `libshow_host.dll` 和
 [`apps/show_host/show_host_api.h`](../apps/show_host/show_host_api.h) 使用 Kirakara Show。
 应用负责界面、曲库、下载和播放队列，Show 负责播放媒体并生成最终画面。
 
@@ -281,7 +281,7 @@ Show。其他宿主可以采用自己的资源目录，DLL 中不携带图片。
 ## DLL 路径
 
 Show 和 App 可以放在不同目录开发。构建 App 时，通过 App 仓库自己的配置指向已经生成的
-`show_host.dll`，不需要把两个仓库放进固定的磁盘路径。
+`libshow_host.dll`，不需要把两个仓库放进固定的磁盘路径。
 
 ## 遇到问题
 

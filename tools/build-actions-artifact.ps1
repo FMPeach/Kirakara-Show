@@ -26,15 +26,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Show CMake configure failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Show build failed.' }
 & ctest --test-dir $BuildDirectory --output-on-failure --no-tests=error -R ('^(' + ($tests -join '|') + ')$')
 if ($LASTEXITCODE -ne 0) { throw 'Show unit tests failed.' }
-$dlls = @(Get-ChildItem -LiteralPath (Join-Path $BuildDirectory 'bin') -Filter '*show_host.dll' -File)
-if ($dlls.Count -ne 1) { throw 'Expected exactly one show_host DLL.' }
+$dll = Join-Path $BuildDirectory 'bin/libshow_host.dll'
+if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw 'Missing libshow_host.dll.' }
 # Compare the exported C ABI against the checked-in baseline.
-& (Join-Path $root 'tools/show_host_abi.ps1') -Dll $dlls[0].FullName `
+& (Join-Path $root 'tools/show_host_abi.ps1') -Dll $dll `
   -Baseline (Join-Path $root 'tests/abi/show_host_exports.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Show ABI verification failed.' }
 $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $output = Join-Path $OutputDirectory 'libshow_host.dll'
-Copy-Item -LiteralPath $dlls[0].FullName -Destination $output
+Copy-Item -LiteralPath $dll -Destination $output
 $manifest = [ordered]@{
   schemaVersion = 1; component = 'show'; target = 'windows-x64'
   source = [ordered]@{ repository = 'FMPeach/Kirakara-Show'; commit = $commit }

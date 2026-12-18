@@ -51,7 +51,7 @@ ctest --test-dir build --output-on-failure
 
 ### 接入应用
 
-Windows 应用通过 `show_host.dll` 和
+Windows 应用通过 `libshow_host.dll` 和
 [`apps/show_host/show_host_api.h`](apps/show_host/show_host_api.h) 接入。上层应用负责点歌界面、
 曲库、下载和输出模式选择，Show 负责媒体播放与最终画面。
 

@@ -47,7 +47,7 @@ src/win32/
 
 ### ShowHost
 
-`show_host.dll` 把媒体播放、音频控制、第二屏输出和 Cast 组合成一套供应用调用的接口。
+`libshow_host.dll` 把媒体播放、音频控制、第二屏输出和 Cast 组合成一套供应用调用的接口。
 Kirakara-App 使用的入口文件是：
 
 ```text
