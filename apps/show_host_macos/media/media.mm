@@ -38,6 +38,7 @@ constexpr double kVideoMasterDriftThresholdSeconds = 0.18;
 constexpr double kAudioMasterDriftThresholdSeconds = 0.25;
 constexpr auto kVideoMasterSyncInterval = std::chrono::milliseconds(350);
 constexpr auto kAudioMasterSyncInterval = std::chrono::milliseconds(400);
+constexpr int kJointStartLeadMs = 600;
 constexpr int64_t kLocalLoadTimeoutSeconds = 8;
 constexpr int64_t kRemoteLoadTimeoutSeconds = 15;
 constexpr CMItemCount kTrackSwitchRampFrames = 64;
@@ -52,6 +53,13 @@ struct CallbackState {
     std::atomic<std::uint64_t> completed_video_seek_generation{0};
     std::atomic<std::uint64_t> completed_audio_seek_generation{0};
     std::atomic<std::uint64_t> completed_secondary_seek_generation{0};
+};
+
+struct JointStart {
+    bool preroll_started{false};
+    std::atomic<int> pending{0};
+    std::atomic<bool> interrupted{false};
+    CMTime scheduled{kCMTimeInvalid};
 };
 
 struct CastSamples {
@@ -592,7 +600,7 @@ struct Media::Impl {
     bool audio_composition_mode{false};
     bool video_is_remote{false};
     bool audio_is_remote{false};
-    bool audio_waiting_for_video{false};
+    std::shared_ptr<JointStart> joint_start;
     bool video_paused_for_audio_buffering{false};
 
     double video_duration{0.0};
@@ -653,6 +661,7 @@ struct Media::Impl {
     }
 
     void reset() {
+        cancel_joint_start();
         if (callback_state) {
             callback_state->active.store(false, std::memory_order_release);
         }
@@ -724,7 +733,6 @@ struct Media::Impl {
         audio_composition_mode = false;
         video_is_remote = false;
         audio_is_remote = false;
-        audio_waiting_for_video = false;
         video_paused_for_audio_buffering = false;
         video_duration = 0.0;
         audio_duration = 0.0;
@@ -847,6 +855,88 @@ struct Media::Impl {
         if (secondary_audio_player) [secondary_audio_player pause];
     }
 
+    bool needs_joint_start() const {
+        return video_player && has_separate_audio && clock_mode == kClockVideoMaster;
+    }
+
+    void cancel_joint_start() {
+        if (!joint_start) return;
+        if (joint_start->pending > 0) {
+            [video_player cancelPendingPrerolls];
+            [audio_player cancelPendingPrerolls];
+            [secondary_audio_player cancelPendingPrerolls];
+        }
+        joint_start.reset();
+    }
+
+    void prepare_joint_start() {
+        cancel_joint_start();
+        [video_player pause];
+        pause_separate_audio();
+        joint_start = std::make_shared<JointStart>();
+    }
+
+    void start_together(AVPlayer* audio) {
+        const auto attempt = joint_start;
+        if (CMTIME_IS_VALID(attempt->scheduled)) {
+            if (CMTimeCompare(CMClockGetTime(CMClockGetHostTimeClock()), attempt->scheduled) >= 0) {
+                joint_start.reset();
+                last_sync_time = std::chrono::steady_clock::now();
+            }
+            return;
+        }
+        if (attempt->pending != 0) return;
+        if (attempt->interrupted) {
+            prepare_joint_start();
+            return;
+        }
+        const auto& state = *callback_state;
+        const auto& audio_seek = audio == secondary_audio_player
+            ? state.completed_secondary_seek_generation : state.completed_audio_seek_generation;
+        if (audio_seek.load() < state.seek_generation.load()) return;
+        const CMTime position = video_player.currentTime;
+        if (!CMTIME_IS_NUMERIC(position)) return;
+        const double seconds = CMTimeGetSeconds(position);
+        const double duration = current_audio_duration();
+        const bool with_audio = duration <= 0.0 || seconds < duration;
+        if (!attempt->preroll_started) {
+            auto ready = [](AVPlayer* player) {
+                return player.status == AVPlayerStatusReadyToPlay &&
+                       player.currentItem.status == AVPlayerItemStatusReadyToPlay && player.rate == 0;
+            };
+            if (!ready(video_player) || (with_audio && !ready(audio))) return;
+            attempt->preroll_started = true;
+            attempt->pending = with_audio ? 2 : 1;
+            auto complete = ^(BOOL finished) {
+                if (!finished) attempt->interrupted = true;
+                --attempt->pending;
+            };
+            video_player.automaticallyWaitsToMinimizeStalling = NO;
+            [video_player prerollAtRate:1.0f completionHandler:complete];
+            if (with_audio) {
+                audio.automaticallyWaitsToMinimizeStalling = NO;
+                [audio prerollAtRate:1.0f completionHandler:complete];
+            }
+            return;
+        }
+        const double video_end = current_video_duration();
+        if (video_item.playbackBufferEmpty && (video_end <= 0.0 || seconds < video_end)) return;
+        const CMTime start = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()),
+                                       CMTimeMake(kJointStartLeadMs, 1000));
+        attempt->scheduled = start;
+        if (with_audio) [audio setRate:1.0f time:position atHostTime:start];
+        if (secondary_audio_player) {
+            AVPlayer* other = audio == audio_player ? secondary_audio_player : audio_player;
+            const double other_end = cmtime_to_seconds(other.currentItem.duration);
+            if (other.currentItem.status == AVPlayerItemStatusReadyToPlay &&
+                (other_end <= 0.0 || seconds < other_end)) {
+                other.automaticallyWaitsToMinimizeStalling = NO;
+                [other setRate:1.0f time:position atHostTime:start];
+            }
+        }
+        [video_player setRate:1.0f time:position atHostTime:start];
+    }
+
     void align_audio_to_video(AVPlayer* player, double duration, std::atomic<bool>& ended,
                               CMTime video_time, CMTime host_time) {
         if (!player || player.currentItem.status != AVPlayerItemStatusReadyToPlay) return;
@@ -877,25 +967,20 @@ struct Media::Impl {
                 pause_separate_audio();
                 return;
             }
-            const AVPlayerTimeControlStatus video_status = video_player.timeControlStatus;
-            if (video_status == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
-                || (video_item && video_item.status == AVPlayerItemStatusUnknown)) {
-                if (!audio_waiting_for_video) {
-                    pause_separate_audio();
-                    audio_waiting_for_video = true;
-                }
+            if (joint_start) {
+                start_together(active_audio);
                 return;
             }
-            if (video_status != AVPlayerTimeControlStatusPlaying
-                || active_audio.currentItem.status != AVPlayerItemStatusReadyToPlay) return;
-            if (!audio_waiting_for_video && last_sync_time != std::chrono::steady_clock::time_point{}
-                && now - last_sync_time < kVideoMasterSyncInterval) return;
+            if (video_player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
+                prepare_joint_start();
+                return;
+            }
+            if (now - last_sync_time < kVideoMasterSyncInterval) return;
 
             const CMTime video_time = video_player.currentTime;
             if (!CMTIME_IS_NUMERIC(video_time)) return;
             const CMTime host_time = CMClockGetTime(CMClockGetHostTimeClock());
             last_sync_time = now;
-            audio_waiting_for_video = false;
             align_audio_to_video(audio_player, audio_duration, callback_state->audio_ended,
                                  video_time, host_time);
             align_audio_to_video(secondary_audio_player, secondary_audio_duration,
@@ -1267,19 +1352,12 @@ struct Media::Impl {
         @autoreleasepool {
             if (!loaded) return;
             wants_playing = true;
-            audio_waiting_for_video = false;
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
 
             if (video_player && has_separate_audio) {
                 if (clock_mode == kClockVideoMaster) {
-                    if (!callback_state->video_ended.load(std::memory_order_acquire)) {
-                        [video_player play];
-                    }
-                    if (is_master_seek_in_flight()) {
-                        pause_separate_audio();
-                        audio_waiting_for_video = true;
-                    }
+                    if (!joint_start && video_player.rate == 0) prepare_joint_start();
                     sync_players();
                 } else {
                     play_separate_audio();
@@ -1301,7 +1379,7 @@ struct Media::Impl {
         @autoreleasepool {
             if (!loaded) return;
             wants_playing = false;
-            audio_waiting_for_video = false;
+            cancel_joint_start();
             video_paused_for_audio_buffering = false;
             if (video_player) [video_player pause];
             pause_separate_audio();
@@ -1323,7 +1401,7 @@ struct Media::Impl {
                 callback_state->seek_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
             tap_state->reset_generation.fetch_add(1, std::memory_order_acq_rel);
             last_seek_target = seconds;
-            audio_waiting_for_video = false;
+            if (needs_joint_start()) prepare_joint_start();
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
 
@@ -1422,6 +1500,10 @@ struct Media::Impl {
                     return false;
                 }
                 if (!audio_composition_mode && secondary_audio_player && prev_track != active_track) {
+                    if (joint_start) {
+                        prepare_joint_start();
+                        return true;
+                    }
                     AVPlayer* next_player = active_separate_audio_player();
                     if (prev_player && next_player && prev_player != next_player) {
                         const double prev_t = cmtime_to_seconds([prev_player currentTime]);
@@ -1485,6 +1567,10 @@ struct Media::Impl {
 
     bool ended() const {
         if (!loaded || !callback_state) return false;
+        if (needs_joint_start() && (video_item.status == AVPlayerItemStatusFailed ||
+                                    active_separate_audio_item().status == AVPlayerItemStatusFailed)) {
+            return true;
+        }
         if (is_master_seek_in_flight()) return false;
         if (using_video_master()) {
             return callback_state->video_ended.load(std::memory_order_acquire);
@@ -1505,6 +1591,7 @@ struct Media::Impl {
             if (master_item && master_item.status == AVPlayerItemStatusFailed) {
                 return false;
             }
+            if (joint_start) return true;
             if (master_player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) {
                 return true;
             }
