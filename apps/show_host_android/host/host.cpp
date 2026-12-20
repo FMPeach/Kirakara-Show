@@ -139,11 +139,19 @@ HOST_API bool show_host_set_stage_overlay_state(Handle handle, const Overlay* in
 
 HOST_API bool show_host_notify_playback_action(Handle handle, uint32_t code, uint64_t sequence) {
     auto sessionPtr = session(handle);
-    if (!sessionPtr || !code || code > uint32_t(host::HudAction::pitch_down)) return false;
+    if (!sessionPtr || !sequence || code > uint32_t(host::HudAction::pitch_down)) return false;
     const auto action = static_cast<host::HudAction>(code);
-    const bool paused = sessionPtr->state == host::State::paused;
     sessionPtr->hud([=](Audience& target) {
-        target.action = {action, sequence, Audience::seconds(), host::is_hud_audio_action(action) && paused};
+        target.action.notify(action, sequence, Audience::seconds());
+    });
+    return true;
+}
+
+HOST_API bool show_host_set_buffering_hud(Handle handle, bool visible, uint64_t bytes_per_second) {
+    auto sessionPtr = session(handle);
+    if (!sessionPtr) return false;
+    sessionPtr->hud([=](Audience& target) {
+        target.action.set_buffering(visible, bytes_per_second, Audience::seconds());
     });
     return true;
 }

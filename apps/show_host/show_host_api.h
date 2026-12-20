@@ -82,6 +82,10 @@ SHOW_HOST_API bool show_host_set_audience_hud_state(ShowHostHandle, const ShowHo
 /// PITCH_UP / PITCH_DOWN display direction only, including repeated limit taps.
 SHOW_HOST_API bool show_host_notify_playback_action(
     ShowHostHandle, uint32_t action, uint64_t sequence);
+/// Persistent audience-only status for the current item. Zero speed is valid.
+/// Pass visible=false on recovery or cancellation. Does not control playback.
+SHOW_HOST_API bool show_host_set_buffering_hud(
+    ShowHostHandle, bool visible, uint64_t bytes_per_second);
 SHOW_HOST_API bool show_host_set_phone_order_qr_image(ShowHostHandle, const ShowHostPhoneOrderQrImage*);
 SHOW_HOST_API bool show_host_get_lan_state(ShowHostHandle, ShowHostLanState*);
 SHOW_HOST_API void show_host_set_lan_state_callback(ShowHostHandle, ShowHostLanStateCallback, void*);

@@ -54,6 +54,44 @@ int main() {
             "playing audio action expires");
     }
 
+    {
+        HostHudActionEvent event;
+        event.notify(HostHudAction::skip, 1, 10);
+        expect(event.set_buffering(true, 0, 10.1), "zero speed starts the wait tile");
+        const auto stalled = evaluate_host_hud_action(&event, 120);
+        expect(stalled.action == HostHudAction::buffering && stalled.opacity == 1
+                && !stalled.animating && !stalled.next_deadline && !stalled.bytes_per_second,
+            "no timeout or idle frame pump for a persistent zero-speed wait");
+        expect(!event.set_buffering(true, 0, 120) && event.sequence == 1,
+            "duplicate rate is inert and does not consume an action sequence");
+        event.notify(HostHudAction::volume_up, 2, 121);
+        event.set_buffering(true, 4096, 122);
+        expect(evaluate_host_hud_action(&event, 123).action == HostHudAction::volume_up,
+            "download progress does not interrupt volume");
+        const auto restored = evaluate_host_hud_action(&event, 124);
+        expect(restored.action == HostHudAction::buffering && restored.bytes_per_second == 4096,
+            "restore the latest rate after a temporary adjustment");
+        event.set_buffering(false, 0, 130);
+        const auto fade = evaluate_host_hud_action(&event, 130.1);
+        near(fade.opacity, .5F, "recovery fades without another three-second hold");
+        expect(fade.animating && fade.bytes_per_second == 4096 &&
+            evaluate_host_hud_action(&event, 130.21).action == HostHudAction::none,
+            "recovery retains the last digits during fade");
+        event.set_buffering(true, 123, 131);
+        event.notify(HostHudAction::pause, 3, 132);
+        event.set_buffering(true, 0, 133);
+        expect(evaluate_host_hud_action(&event, 200).action == HostHudAction::pause,
+            "a pause cancels buffering and has priority over late samples");
+        event.notify(HostHudAction::play, 4, 201);
+        event.set_buffering(true, 0, 202);
+        event.notify(HostHudAction::none, 5, 203);
+        expect(!event.buffering && evaluate_host_hud_action(&event, 203).opacity == 0,
+            "disabling status indicators clears the wait tile");
+        using kirakara::show::host::hud_download_rate;
+        expect(hud_download_rate(0) == L"0 KB/s" && hud_download_rate(128) == L"128 B/s"
+                && hud_download_rate(326 * 1024) == L"326 KB/s"
+                && hud_download_rate(1536 * 1024) == L"1.5 MB/s", "download rate labels");
+    }
     HostHudController controller;
     HostHudClockInput in{1, 0, 0, 100, 0, true, true, false};
     expect(!controller.update(in).queue_visible, "request alone never starts takeover timer");

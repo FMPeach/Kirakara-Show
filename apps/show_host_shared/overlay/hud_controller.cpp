@@ -5,23 +5,6 @@
 
 namespace kirakara::show::host {
 
-HudActionAppearance evaluate_hud_action(
-        const HudActionEvent* event, double now) noexcept {
-    if (!event || event->action == HudAction::none) return {};
-    if (event->action == HudAction::pause) return {event->action, 1.0F, false, 0.0};
-    const double hold_until = event->started + 3.0;
-    if (now < hold_until) return {event->action, 1.0F, false, hold_until};
-    if (event->pause_active) return {HudAction::pause, 1.0F, false, 0.0};
-    const double end_at = hold_until + 0.200;
-    if (now >= end_at) return {};
-    return {
-        event->action,
-        static_cast<float>(std::clamp((end_at - now) / 0.200, 0.0, 1.0)),
-        true,
-        0.0,
-    };
-}
-
 HudPresentation HudController::presentation() const noexcept {
     const float progress = tail_triggered_
         ? static_cast<float>(std::clamp(tail_remaining_ / 10.0, 0.0, 1.0))

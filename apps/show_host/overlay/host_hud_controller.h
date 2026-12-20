@@ -1,4 +1,5 @@
 #pragma once
+#include "../../show_host_shared/overlay/hud_action.hpp"
 #include <cstdint>
 #include <mutex>
 
@@ -32,32 +33,18 @@ struct HostHudAppearance {
     bool animating{};
 };
 
-enum class HostHudAction : std::uint32_t {
-    none, play, pause, replay, skip, vocal, accompaniment, volume_up, volume_down,
-    pitch_up, pitch_down,
-};
+using HostHudAction = kirakara::show::host::HudAction;
+using HostHudActionEvent = kirakara::show::host::HudActionEvent;
+using HostHudActionAppearance = kirakara::show::host::HudActionAppearance;
 
 [[nodiscard]] constexpr bool is_host_hud_audio_action(HostHudAction action) noexcept {
-    return action >= HostHudAction::vocal && action <= HostHudAction::pitch_down;
+    return kirakara::show::host::is_hud_audio_action(action);
 }
 
-struct HostHudActionEvent {
-    HostHudAction action{};
-    std::uint64_t sequence{};
-    double started{};
-    bool pause_active{};
-};
-
-struct HostHudActionAppearance {
-    HostHudAction action{};
-    float opacity{};
-    bool animating{};
-    // An idle physical output needs only one wake-up before the fade starts.
-    double next_deadline{};
-};
-
-[[nodiscard]] HostHudActionAppearance evaluate_host_hud_action(
-    const HostHudActionEvent* event, double now) noexcept;
+[[nodiscard]] inline HostHudActionAppearance evaluate_host_hud_action(
+        const HostHudActionEvent* event, double now) noexcept {
+    return kirakara::show::host::evaluate_hud_action(event, now);
+}
 
 // Whole-card opacity follows scene changes. Row-content blending belongs to
 // the renderer; metadata updates never restart this transition or a countdown.

@@ -295,6 +295,24 @@ int main(int argc, char** argv) {
             }
             expect(actions.rasterizations() == pitch_draws,
                 "rapid pitch changes create no extra glyph or bitmap work");
+            const auto wait_tile = [&](std::uint64_t rate) {
+                return actions.render(gpu, 1920, 1080, {},
+                    {HostHudAction::buffering, 1, false, 0, rate});
+            };
+            const auto stalled = wait_tile(0);
+            expect(stalled.visible && stalled.same_bounds(pause_card), "zero rate uses the same HUD slot");
+            const auto zero_pixels = read_card(stalled, gpu);
+            if (argc > 1) save_card(std::filesystem::path(argv[1]) / "buffering-zero.png", stalled, gpu);
+            const auto slow = wait_tile(326 * 1024);
+            expect(slow.visible && slow.revision != stalled.revision && read_card(slow, gpu) != zero_pixels,
+                "speed changes update the waiting tile pixels");
+            for (int i = 0; i < 1000; ++i) {
+                expect(wait_tile(326 * 1024 + i).same_pixels(slow),
+                    "same displayed speed uses cached pixels");
+            }
+            expect(actions.rasterizations() == pitch_draws + 2,
+                "one rasterization per distinct wait label");
+            if (argc > 1) save_card(std::filesystem::path(argv[1]) / "buffering.png", slow, gpu);
             HostHudActionRenderer scaled_pitch;
             for (const auto size : {std::pair{3840U, 2160U}, {1280U, 720U},
                     {960U, 540U}, {1024U, 576U}, {640U, 360U}}) {
@@ -673,6 +691,17 @@ int main(int argc, char** argv) {
             "latest pitch request cuts back to pause after three seconds");
         expect(!show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_PITCH_DOWN + 1, 16),
             "the extended action range still rejects unknown actions");
+        expect(!show_host_set_buffering_hud(nullptr, true, 0)
+                && show_host_notify_playback_action(handle, SHOW_HOST_HUD_ACTION_NONE, 16)
+                && show_host_set_buffering_hud(handle, true, 0), "buffering needs a host but no playing media");
+        const auto wait_event = host->hud.action.load();
+        expect(wait_event->buffering && wait_event->sequence == 16
+                && show_host_set_buffering_hud(handle, true, 0)
+                && host->hud.action.load() == wait_event, "same rate does not submit another HUD refresh");
+        expect(show_host_set_buffering_hud(handle, true, 4096)
+                && host->hud.action.load()->bytes_per_second == 4096
+                && show_host_set_buffering_hud(handle, false, 0)
+                && !host->hud.action.load()->buffering, "rate update and recovery");
         static_assert(static_cast<std::uint32_t>(HostHudAction::pitch_up) == SHOW_HOST_HUD_ACTION_PITCH_UP);
         static_assert(static_cast<std::uint32_t>(HostHudAction::pitch_down) == SHOW_HOST_HUD_ACTION_PITCH_DOWN);
         expect(!host->hud.physical_output.initialized(), "controller-only mode creates no HUD visual");

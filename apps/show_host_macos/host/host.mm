@@ -523,11 +523,16 @@ bool show_host_set_stage_overlay_state(void* handle, const Overlay* input) {
 }
 
 bool show_host_notify_playback_action(void* handle, uint32_t code, uint64_t sequence) {
-    if (!code || code > uint32_t(host::HudAction::pitch_down)) return false;
+    if (!sequence || code > uint32_t(host::HudAction::pitch_down)) return false;
     return access_host(handle, [=](Host& h) {
-        auto action = host::HudAction(code);
-        h.action = {action, sequence, CACurrentMediaTime(),
-            host::is_hud_audio_action(action) && h.playback.state == host::State::paused};
+        h.action.notify(host::HudAction(code), sequence, CACurrentMediaTime());
+        return true;
+    });
+}
+
+bool show_host_set_buffering_hud(void* handle, bool visible, uint64_t bytes_per_second) {
+    return access_host(handle, [=](Host& h) {
+        h.action.set_buffering(visible, bytes_per_second, CACurrentMediaTime());
         return true;
     });
 }

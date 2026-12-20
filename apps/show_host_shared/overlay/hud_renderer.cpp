@@ -80,7 +80,7 @@ struct ActionTileDesign {
     std::wstring_view symbol{};
 };
 
-constexpr std::array<ActionTileDesign, 10> kActionTiles{{
+constexpr std::array<ActionTileDesign, 11> kActionTiles{{
     {L"播放", detail::HudIcon::play, {}},
     {L"暂停", detail::HudIcon::pause, {}},
     {L"重唱", detail::HudIcon::replay, {}},
@@ -91,9 +91,10 @@ constexpr std::array<ActionTileDesign, 10> kActionTiles{{
     {L"音量－", detail::HudIcon::volume_down, {}},
     {L"升调", std::nullopt, L"\u266f"},
     {L"降调", std::nullopt, L"\u266d"},
+    {L"正在缓冲", std::nullopt, {}},
 }};
 
-static_assert(kActionTiles.size() == static_cast<std::size_t>(HudAction::pitch_down));
+static_assert(kActionTiles.size() == static_cast<std::size_t>(HudAction::buffering));
 
 }
 
@@ -598,6 +599,7 @@ struct HudActionRenderer::Impl {
     bool initialized{};
     detail::HudSvgIcons icons;
     std::array<Tile, kActionTiles.size()> tiles;
+    HudRateLabel speed;
     std::uint32_t pixels{};
     std::uint64_t draws{};
 
@@ -634,7 +636,16 @@ struct HudActionRenderer::Impl {
         canvas->drawRRect(box, border_paint);
 
         const auto& design = kActionTiles[index];
-        if (design.icon) {
+        const bool waiting = index + 1 == static_cast<std::size_t>(HudAction::buffering);
+        if (waiting) {
+            draw_buffering_ring([&](float x, float y, float radius, float alpha) {
+                fill_paint.setColor(rgba_color(6, 182, 212, alpha));
+                canvas->drawCircle(x, y, radius, fill_paint);
+            });
+            detail::draw_hud_text_in_rect(canvas, font_resolver, font_families,
+                speed.text, 10.0F, SkRect::MakeLTRB(0, 103, kActionTileSide, 121),
+                rgba_color(148, 163, 184), 500, true);
+        } else if (design.icon) {
             static_cast<void>(icons.draw(canvas, *design.icon, 45.0F, 24.0F, 38.0F));
         } else {
             detail::draw_hud_text_in_rect(
@@ -647,7 +658,7 @@ struct HudActionRenderer::Impl {
         detail::draw_hud_text_in_rect(
             canvas, font_resolver, font_families,
             design.label, 20.0F,
-            SkRect::MakeLTRB(0.0F, 74.0F, kActionTileSide, 106.0F),
+            SkRect::MakeLTRB(0, 74, kActionTileSide, 106),
             rgba_color(248, 250, 252), 900, true);
 
         tile.snapshot = surface->makeImageSnapshot();
@@ -721,6 +732,9 @@ HudFrame HudActionRenderer::render(std::uint32_t width, std::uint32_t height,
         p.pixels = pixels;
     }
     auto& tile = p.tiles[kind - 1U];
+    if (action.action == HudAction::buffering && p.speed.update(action.bytes_per_second)) {
+        tile.attempted = false;
+    }
     if (!tile.attempted) {
         tile.attempted = true;
         tile.ready = p.draw_tile(tile, kind - 1U);

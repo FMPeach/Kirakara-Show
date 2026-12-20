@@ -251,6 +251,26 @@ int32_t get_stage_visual_source_stats(
     return SHOW_HOST_STAGE_VISUAL_SUCCESS;
 }
 
+template<class Update>
+bool update_action_tile(ShowHostHandle handle, Update update) {
+    auto* host = as_host(handle);
+    if (!host || !host->window) return false;
+    try {
+        const auto now = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto previous = host->hud.action.load();
+        for (;;) {
+            auto next = previous ? *previous : HostHudActionEvent{};
+            if (!update(next, now)) return true;
+            const auto event = std::make_shared<const HostHudActionEvent>(next);
+            if (host->hud.action.compare_exchange_strong(previous, event)) {
+                request_host_hud_refresh(*host);
+                return true;
+            }
+        }
+    } catch (...) { return false; }
+}
+
 }  // namespace
 
 extern "C" {
@@ -295,26 +315,19 @@ SHOW_HOST_API bool show_host_set_audience_hud_state(ShowHostHandle handle,
 
 SHOW_HOST_API bool show_host_notify_playback_action(
         ShowHostHandle handle, std::uint32_t action, std::uint64_t sequence) {
-    auto* host = as_host(handle);
-    if (!host || !host->window || action > SHOW_HOST_HUD_ACTION_PITCH_DOWN || !sequence) return false;
-    try {
-        const auto kind = static_cast<HostHudAction>(action);
-        auto previous = host->hud.action.load();
-        if (previous && previous->sequence >= sequence) return true;
-        const auto now = std::chrono::duration<double>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        while (!previous || previous->sequence < sequence) {
-            const bool pause_active = kind == HostHudAction::pause
-                || (is_host_hud_audio_action(kind) && previous && previous->pause_active);
-            const auto event = std::make_shared<const HostHudActionEvent>(
-                HostHudActionEvent{kind, sequence, now, pause_active});
-            if (host->hud.action.compare_exchange_strong(previous, event)) {
-                request_host_hud_refresh(*host);
-                return true;
-            }
-        }
+    if (action > SHOW_HOST_HUD_ACTION_PITCH_DOWN || !sequence) return false;
+    return update_action_tile(handle, [=](HostHudActionEvent& event, double now) {
+        if (sequence <= event.sequence) return false;
+        event.notify(static_cast<HostHudAction>(action), sequence, now);
         return true;
-    } catch (...) { return false; }
+    });
+}
+
+SHOW_HOST_API bool show_host_set_buffering_hud(
+        ShowHostHandle handle, bool visible, std::uint64_t bytes_per_second) {
+    return update_action_tile(handle, [=](HostHudActionEvent& event, double now) {
+        return event.set_buffering(visible, bytes_per_second, now);
+    });
 }
 
 SHOW_HOST_API bool show_host_set_phone_order_qr_image(ShowHostHandle handle,

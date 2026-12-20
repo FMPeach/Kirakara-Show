@@ -1,5 +1,7 @@
 #pragma once
 
+#include "hud_action.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -136,41 +138,6 @@ struct HudAppearance {
     float opacity{};
     bool animating{};
 };
-
-enum class HudAction : std::uint32_t {
-    none,
-    play,
-    pause,
-    replay,
-    skip,
-    vocal,
-    accompaniment,
-    volume_up,
-    volume_down,
-    pitch_up,
-    pitch_down,
-};
-
-[[nodiscard]] constexpr bool is_hud_audio_action(HudAction action) noexcept {
-    return action >= HudAction::vocal && action <= HudAction::pitch_down;
-}
-
-struct HudActionEvent {
-    HudAction action{};
-    std::uint64_t sequence{};
-    double started{};
-    bool pause_active{};
-};
-
-struct HudActionAppearance {
-    HudAction action{};
-    float opacity{};
-    bool animating{};
-    double next_deadline{};
-};
-
-[[nodiscard]] HudActionAppearance evaluate_hud_action(
-    const HudActionEvent* event, double now) noexcept;
 
 class HudTransition {
 public:

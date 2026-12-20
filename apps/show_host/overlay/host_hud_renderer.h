@@ -63,7 +63,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Immutable action tiles are independent of QR/list texture churn.
+// Action tiles have their own cache; only the buffering tile carries live text.
 class HostHudActionRenderer {
 public:
     HostHudActionRenderer();

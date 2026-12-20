@@ -31,8 +31,9 @@ constexpr struct {
     {L"音量－", HostHudIcon::volume_down},
     {L"升调", std::nullopt, L"\u266f"},
     {L"降调", std::nullopt, L"\u266d"},
+    {L"正在缓冲", std::nullopt},
 };
-static_assert(std::size(kTiles) == static_cast<std::size_t>(HostHudAction::pitch_down));
+static_assert(std::size(kTiles) == static_cast<std::size_t>(HostHudAction::buffering));
 }
 
 struct HostHudActionRenderer::Impl {
@@ -45,23 +46,32 @@ struct HostHudActionRenderer::Impl {
     void* device{};
     std::uint32_t pixels{};
     std::uint64_t draws{};
+    kirakara::show::host::HudRateLabel speed;
+    ComPtr<IDWriteFactory> fonts;
+    ComPtr<IDWriteTextFormat> format, speed_format;
+
+    bool ensure_format(ComPtr<IDWriteTextFormat>& target, float size, DWRITE_FONT_WEIGHT weight) {
+        if (target) return true;
+        if (!fonts && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(fonts.GetAddressOf())))) return false;
+        if (FAILED(fonts->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
+                weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                size, L"zh-CN", &target))) return false;
+        target->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        target->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        target->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        return true;
+    }
 
     bool draw(Tile& tile, std::size_t index) {
         if (!tile.surface.resize_on_device(device, pixels, pixels)) return false;
         auto* context = static_cast<ID2D1DeviceContext*>(tile.surface.native_render_target());
         ComPtr<ID2D1SolidColorBrush> brush;
-        ComPtr<IDWriteFactory> fonts;
-        ComPtr<IDWriteTextFormat> format;
+        const bool waiting = index + 1 == static_cast<std::size_t>(HostHudAction::buffering);
         ComPtr<IDWriteTextFormat> symbol_format;
         if (FAILED(context->CreateSolidColorBrush(D2D1::ColorF(0x0e121a, .94F), &brush))
-                || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
-                    __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(fonts.GetAddressOf())))
-                || FAILED(fonts->CreateTextFormat(L"Microsoft YaHei UI", nullptr,
-                    DWRITE_FONT_WEIGHT_BLACK, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                    20, L"zh-CN", &format))) return false;
-        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                || !ensure_format(format, 20, DWRITE_FONT_WEIGHT_BLACK)
+                || (waiting && !ensure_format(speed_format, 10, DWRITE_FONT_WEIGHT_MEDIUM))) return false;
         const auto& design = kTiles[index];
         if (!design.symbol.empty()) {
             if (FAILED(fonts->CreateTextFormat(L"Segoe UI Symbol", nullptr,
@@ -79,8 +89,16 @@ struct HostHudActionRenderer::Impl {
         context->FillRoundedRectangle(box, brush.Get());
         brush->SetColor(D2D1::ColorF(1, 1, 1, .12F));
         context->DrawRoundedRectangle(box, brush.Get(), 1);
-        HostHudSvgIcons icons;
-        if (design.icon) {
+        if (waiting) {
+            kirakara::show::host::draw_buffering_ring([&](float x, float y, float radius, float alpha) {
+                brush->SetColor(D2D1::ColorF(0x06b6d4, alpha));
+                context->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), brush.Get());
+            });
+            brush->SetColor(D2D1::ColorF(0x94a3b8));
+            context->DrawText(speed.text.data(), static_cast<UINT32>(speed.text.size()), speed_format.Get(),
+                D2D1::RectF(0, 103, kSide, 121), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        } else if (design.icon) {
+            HostHudSvgIcons icons;
             static_cast<void>(icons.draw(context, *design.icon, 45, 24, 38));
         } else {
             brush->SetColor(D2D1::ColorF(0x06b6d4));
@@ -123,6 +141,9 @@ HostHudFrame HostHudActionRenderer::render(void* device, std::uint32_t width,
         p.pixels = pixels;
     }
     auto& tile = p.tiles[kind - 1];
+    if (action.action == HostHudAction::buffering && p.speed.update(action.bytes_per_second)) {
+        tile.attempted = false;
+    }
     if (!tile.attempted) {
         tile.attempted = true;
         tile.ready = p.draw(tile, kind - 1);

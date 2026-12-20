@@ -34,6 +34,7 @@ show_host_seek
 show_host_set_audio_clock_offset
 show_host_set_audio_track
 show_host_set_audience_hud_state
+show_host_set_buffering_hud
 show_host_set_cast_pipeline_trace_enabled
 show_host_set_idle_background_image
 show_host_set_key_semitones
