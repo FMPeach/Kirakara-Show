@@ -55,5 +55,27 @@ int main() {
     stage.outputLimited = true;
     expect(!stage.stageWait(40'000, 0, false, true), "shallow codec deadlocked during refill");
     expect(stage.stageWait(110'000, 0, false, true), "output limit bypassed missing coverage");
+    VideoBuffer cast;
+    cast.append(0, 120'000);
+    expect(!cast.castWait(86'000, 0, false), "34 ms paused Cast");
+    expect(cast.castWait(87'000, 0, false), "33 ms did not pause Cast");
+    expect(cast.castWait(1, 0, true), "Cast escaped before high water");
+    expect(!cast.castWait(0, 0, true), "120 ms failed to resume Cast");
+    expect(!cast.castWait(60'000, 0, false) && cast.castWait(60'000, 0, true),
+           "Cast conflated manual resume and starvation");
+    expect(fast.castWait(0, 0, true), "Stage's frame-count shortcut leaked into Cast");
+    expect(!cast.castWait(114'000, 120'000, true), "Cast blocked the declared tail");
+    expect(cast.castWait(140'000, 0, false), "an empty prefix advanced Cast");
+    cast.eos = true;
+    expect(!cast.castWait(140'000, 0, true), "Cast stalled on a retained final frame");
+    VideoBuffer low;
+    low.append(0, 30'000);
+    const auto held = low.decide(10'000, 0, VideoPhase::playing, true);
+    expect(held.wait && held.acceptPosition, "Cast discarded a covered candidate");
+    const auto dry = low.decide(40'000, 0, VideoPhase::playing, true);
+    expect(dry.wait && !dry.acceptPosition, "Cast advanced into a missing frame");
+    low.outputLimited = true;
+    expect(!low.decide(10'000, 0, VideoPhase::priming, true).wait,
+           "a shallow codec repeatedly stalled at the Cast low watermark");
     return 0;
 }

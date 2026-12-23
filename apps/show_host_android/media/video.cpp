@@ -63,7 +63,8 @@ bool Video::seek(int64_t time) {
         return false;
     // Flush invalidates every outstanding index; never release it a second time.
     count_ = 0;
-    lastOutput_ = {};
+    blockedSince_ = {};
+    limited_ = false;
     inputEnd_ = outputEnd_ = ended = failed = false;
     displayedUs = -1;
     if (source_->growing) startReader(time);
@@ -94,17 +95,23 @@ bool Video::feed(int timeoutUs) {
 
 // Refill on the render tick without blocking. A queued output is an index
 // owned by MediaCodec, never a second copy of the decoded image.
-VideoBuffer Video::prepare(int64_t positionUs, bool refill) {
-    if (!ended && !failed && (source_->growing ? readFailed_.load() : !feed()))
+VideoBuffer Video::prepare(int64_t positionUs, LookAhead ahead) {
+    if (source_->growing) {
+        if (readFailed_ || source_->growing->failed) failed = true;
+    } else if (!ended && !failed && !feed()) {
         failed = true;
+    }
 
     VideoBuffer buffer;
     if (displayedUs >= 0) buffer.append(displayedUs, frameUs_);
     for (int i = 0; i < count_; ++i) buffer.append(queue_[i].pts, frameUs_);
     for (int n = 0; n < 6 && !failed && !outputEnd_ && count_ < capacity; ++n) {
-        // Keep the old one-future-frame footprint during local playback.
-        if (count_ && queue_[count_ - 1].pts > positionUs &&
-                (!refill || buffer.stageRunway(positionUs))) break;
+        if (count_ && queue_[count_ - 1].pts > positionUs) {
+            if (ahead == LookAhead::next) break;
+            if (ahead == LookAhead::stage && buffer.stageRunway(positionUs)) break;
+            if (ahead == LookAhead::cast &&
+                    (limited_ || buffer.continuousUs - positionUs >= VideoBuffer::castHighUs)) break;
+        }
         AMediaCodecBufferInfo info{};
         const auto index = AMediaCodec_dequeueOutputBuffer(codec_, &info, 0);
         if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
@@ -119,16 +126,32 @@ VideoBuffer Video::prepare(int64_t positionUs, bool refill) {
             continue;
         }
         queue_[count_++] = {index, info.presentationTimeUs};
-        lastOutput_ = std::chrono::steady_clock::now();
+        blockedSince_ = {};
         buffer.append(info.presentationTimeUs, frameUs_);
     }
     buffer.eos = outputEnd_;
     buffer.waitingForBytes = source_->growing && source_->growing->waiting;
-    // Some codecs stop producing until we return an output slot. Don't
-    // strand a covered, full local queue waiting for an unreachable depth.
-    if (refill && count_ && !buffer.waitingForBytes && queue_[count_ - 1].pts > positionUs &&
-            std::chrono::steady_clock::now() - lastOutput_ >= std::chrono::milliseconds(250))
-        buffer.outputLimited = true;
+    // A small decoder pool may stop delivering frames until an index is
+    // returned. Do not repeatedly gate Cast at 33 ms if the device cannot
+    // supply 120 ms even while frozen. Byte starvation isn't a pool limit.
+    const bool future = count_ && queue_[count_ - 1].pts > positionUs;
+    const bool cast = ahead == LookAhead::cast;
+    if (future && ahead != LookAhead::next &&
+            (cast ? buffer.continuousUs - positionUs < VideoBuffer::castHighUs
+                  : !buffer.stageRunway(positionUs))) {
+        // A decoded PTS gap cannot be filled by polling the same ordered
+        // queue forever. Keep this exception local to the gap.
+        const bool gap = cast && buffer.endUs > buffer.continuousUs;
+        if (!buffer.waitingForBytes || gap) {
+            const auto now = std::chrono::steady_clock::now();
+            if (blockedSince_ == TimePoint{}) blockedSince_ = now;
+            if (count_ == capacity || now - blockedSince_ >= std::chrono::milliseconds(250)) {
+                buffer.outputLimited = true;
+                if (cast && !gap) limited_ = true;
+            }
+        } else blockedSince_ = {};
+    } else blockedSince_ = {};
+    if (cast && limited_) buffer.outputLimited = true;
     // Keep the existing first-picture policy for a non-zero first PTS.
     if (buffer.frames && (displayedUs < 0 || displayedUs > positionUs))
         buffer.startUs = std::min(buffer.startUs, positionUs);

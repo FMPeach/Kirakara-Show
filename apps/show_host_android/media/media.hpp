@@ -42,10 +42,7 @@ public:
     bool waiting() const { return video_ && waiting_; }
     bool advance(Graphics& output);
     bool draw(Graphics& output, double offset, const host::HudLayers* hud);
-    void setCasting(bool active) {
-        casting_ = active;
-        if (audio_) audio_->setCasting(active);
-    }
+    void setCasting(bool active);
     void pullCast(Stereo* out, int count) {
         if (audio_ && started_ && playing_ && !ended_) audio_->pullCast(out, count);
     }

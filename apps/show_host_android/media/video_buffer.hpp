@@ -5,9 +5,18 @@
 
 namespace kirakara::show::android {
 
+enum class VideoPhase { playing, priming, resuming };
+
+struct VideoDecision {
+    bool wait;
+    bool acceptPosition;
+};
+
 // Only the current picture and still-owned decoder outputs count. Native Stage
 // may hold a picture across a sparse PTS gap. Cast needs a continuous prefix.
 struct VideoBuffer {
+    static constexpr int64_t castLowUs = 33'000;
+    static constexpr int64_t castHighUs = 120'000;
     static constexpr int64_t toleranceUs = 1'000'000 / 240;
     static constexpr int64_t maxGapUs = 100'000;
 
@@ -29,6 +38,17 @@ struct VideoBuffer {
         return frames && startUs <= positionUs + toleranceUs && untilUs + toleranceUs >= positionUs;
     }
 
+    VideoDecision decide(int64_t positionUs, int64_t durationUs, VideoPhase phase, bool cast) const {
+        const bool refill = phase == VideoPhase::priming;
+        if (cast && !outputLimited) {
+            const bool wait = castWait(positionUs, durationUs, refill);
+            // At low water the last audible cursor may still be covered.
+            return {wait, !wait || covers(positionUs, continuousUs)};
+        }
+        const bool wait = stageWait(positionUs, durationUs, phase == VideoPhase::playing, refill);
+        return {wait, !wait};
+    }
+
     bool stageRunway(int64_t positionUs) const {
         const auto ahead = endUs - positionUs;
         return ahead >= 100'000 || (frames >= 5 && ahead > toleranceUs);
@@ -42,6 +62,13 @@ struct VideoBuffer {
         if (running) return !covered && waitingForBytes;
         if (!covered) return true;
         return refill && !outputLimited && !stageRunway(positionUs) && !tail(endUs, durationUs);
+    }
+
+    bool castWait(int64_t positionUs, int64_t durationUs, bool refill) const {
+        if (tail(continuousUs, durationUs)) return false;
+        if (!covers(positionUs, continuousUs)) return true;
+        const auto ahead = continuousUs - positionUs;
+        return refill ? ahead < castHighUs : ahead <= castLowUs;
     }
 
     bool tail(int64_t untilUs, int64_t durationUs) const {

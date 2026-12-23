@@ -10,6 +10,8 @@
 
 namespace kirakara::show::android {
 
+enum class LookAhead { next, stage, cast };
+
 // Queue membership changes only on the render thread.
 class Video {
 public:
@@ -18,10 +20,9 @@ public:
     Video& operator=(const Video&) = delete;
     ~Video();
     bool start(std::unique_ptr<Source> source, ANativeWindow* output);
-    VideoBuffer prepare(int64_t positionUs, bool refill);
+    VideoBuffer prepare(int64_t positionUs, LookAhead ahead);
     void present(int64_t positionUs, bool first);
     bool seek(int64_t positionUs);
-    bool hasQueuedOutput() const { return count_ != 0; }
 
     int width{}, height{}, rotation{};
     int64_t durationUs{}, displayedUs{-1};
@@ -39,11 +40,14 @@ private:
     AMediaCodec* codec_{};
     bool inputEnd_{}, started_{};
     struct Output { ssize_t index; int64_t pts; };
-    static constexpr int capacity = 5;
+    // 120 ms at up to 120 fps plus a boundary sample. Hold indices, not images.
+    static constexpr int capacity = 16;
     Output queue_[capacity]{};
     int count_{};
     int64_t frameUs_{};
-    std::chrono::steady_clock::time_point lastOutput_{};
+    using TimePoint = std::chrono::steady_clock::time_point;
+    TimePoint blockedSince_{};
+    bool limited_{};
 };
 
 } // namespace kirakara::show::android

@@ -60,7 +60,22 @@ bool Media::start(Prepared& source, Graphics& output) {
 void Media::pause() {
     loading_ = Clock::now();
     if (audio_) audio_->running(false);
+    // A covered Cast resume only needs low water. Stage preserves an
+    // interrupted refill through a user pause.
+    if (casting_ && playing_) waiting_ = false;
     playing_ = started_ = false;
+}
+
+void Media::setCasting(bool active) {
+    if (casting_ == active) return;
+    casting_ = active;
+    if (audio_) {
+        audio_->running(false);
+        audio_->setCasting(active);
+    }
+    started_ = false;
+    waiting_ = true;
+    loading_ = Clock::now();
 }
 
 void Media::seek(double seconds) {
@@ -103,26 +118,26 @@ bool Media::advance(Graphics& output) {
             ready_ = true;
 
         const auto nextUs = std::llround(candidate * 1'000'000);
-        const auto buffer = video_->prepare(nextUs, !casting_ && !started_ && waiting_);
-        if (!casting_ && playing_ && !ended_) {
-            waiting_ = buffer.stageWait(nextUs, video_->durationUs, started_, waiting_);
-            if (waiting_) candidate = position_;
+        const auto phase = started_ ? VideoPhase::playing
+            : waiting_ ? VideoPhase::priming : VideoPhase::resuming;
+        const auto ahead = casting_ ? LookAhead::cast
+            : phase == VideoPhase::priming ? LookAhead::stage : LookAhead::next;
+        const auto buffer = video_->prepare(nextUs, ahead);
+        if (playing_ && !ended_) {
+            const auto decision = buffer.decide(nextUs, video_->durationUs, phase, casting_);
+            waiting_ = decision.wait;
+            if (!decision.acceptPosition) candidate = position_;
         }
         const auto previous = video_->displayedUs;
         if (ready_ || previous < 0)
             video_->present(std::llround(candidate * 1'000'000), !ready_);
-        if (casting_) {
-            if (video_->ended || previous != video_->displayedUs || video_->hasQueuedOutput())
-                waiting_ = false;
-            else if (buffer.waitingForBytes && (previous < 0 || nextUs > previous + 90'000))
-                waiting_ = true;
-        }
         if (video_->failed || (video_->ended && video_->displayedUs < 0)) failed_ = true;
         if (waiting_ && started_ && !ended_) {
             // AAudio has already presented the last callback. Keep its cursor
             // and queued PCM: seek() would close and reopen the audio device.
             if (audio_) audio_->running(false);
             started_ = false;
+            loading_ = now;
         }
         if (videoMaster_ && duration_ <= 0 && video_->ended && ready_)
             ended_ = candidate >= video_->displayedUs * .000001;
