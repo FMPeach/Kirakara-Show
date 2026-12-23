@@ -39,10 +39,13 @@ public:
     double duration() const { return duration_; }
     double position() const { return position_; }
     bool ready() const { return ready_; }
-    bool waiting() const { return video_ && video_->waiting(); }
+    bool waiting() const { return video_ && waiting_; }
     bool advance(Graphics& output);
     bool draw(Graphics& output, double offset, const host::HudLayers* hud);
-    void setCasting(bool active) { if (audio_) audio_->setCasting(active); }
+    void setCasting(bool active) {
+        casting_ = active;
+        if (audio_) audio_->setCasting(active);
+    }
     void pullCast(Stereo* out, int count) {
         if (audio_ && started_ && playing_ && !ended_) audio_->pullCast(out, count);
     }
@@ -54,6 +57,7 @@ private:
     std::unique_ptr<Video> video_;
     std::unique_ptr<Stage> stage_;
     double position_{}, duration_{}, resumeAt_{};
+    bool casting_{}, waiting_{true};
     bool playing_{}, ready_{}, started_{}, ended_{}, failed_{}, videoMaster_{};
     Clock::time_point anchor_{}, loading_{};
 };

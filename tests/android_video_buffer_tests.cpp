@@ -33,5 +33,27 @@ int main() {
     expect(!window.tail(window.endUs, 0), "unknown duration was treated as EOF");
     window.eos = true;
     expect(window.tail(window.continuousUs, 0), "confirmed EOS lost its last picture");
+    VideoBuffer stage;
+    stage.append(0, 20'000);
+    stage.waitingForBytes = true;
+    expect(!stage.stageWait(0, 0, true, false), "low Stage runway paused audio early");
+    expect(stage.stageWait(30'000, 0, true, false), "missing bytes failed to freeze Stage");
+    stage.waitingForBytes = false;
+    expect(!stage.stageWait(30'000, 0, true, false), "late local decode paused audio");
+    expect(!stage.stageWait(0, 0, false, false), "ordinary user resume required high water");
+    expect(stage.stageWait(0, 0, false, true), "pause bypassed an interrupted refill");
+    expect(!stage.stageWait(0, 20'000, false, true), "tail waited for non-existent data");
+    stage.append(20'000, 40'000);
+    stage.append(60'000, 40'000);
+    stage.waitingForBytes = true;
+    expect(stage.stageWait(1, 0, false, true), "99,999 us released Stage");
+    expect(!stage.stageWait(0, 0, false, true), "read-ahead vetoed a safe 100 ms resume");
+    VideoBuffer fast;
+    for (int i = 0; i < 5; ++i) fast.append(i * 8'000, 8'000);
+    expect(!fast.stageWait(0, 0, false, true), "five high-rate frames did not release Stage");
+    expect(fast.stageWait(38'000, 0, false, true), "stale five-frame queue reopened audio");
+    stage.outputLimited = true;
+    expect(!stage.stageWait(40'000, 0, false, true), "shallow codec deadlocked during refill");
+    expect(stage.stageWait(110'000, 0, false, true), "output limit bypassed missing coverage");
     return 0;
 }

@@ -13,7 +13,7 @@ struct VideoBuffer {
 
     int frames{};
     int64_t startUs{}, endUs{}, continuousUs{};
-    bool eos{}, waitingForBytes{};
+    bool eos{}, waitingForBytes{}, outputLimited{};
 
     void append(int64_t ptsUs, int64_t durationUs) {
         if (!frames) startUs = ptsUs;
@@ -27,6 +27,21 @@ struct VideoBuffer {
 
     bool covers(int64_t positionUs, int64_t untilUs) const {
         return frames && startUs <= positionUs + toleranceUs && untilUs + toleranceUs >= positionUs;
+    }
+
+    bool stageRunway(int64_t positionUs) const {
+        const auto ahead = endUs - positionUs;
+        return ahead >= 100'000 || (frames >= 5 && ahead > toleranceUs);
+    }
+
+    // Byte starvation only matters once the current picture runs out.
+    // In particular a read further ahead cannot veto an already safe resume.
+    bool stageWait(int64_t positionUs, int64_t durationUs, bool running, bool refill) const {
+        if (eos && frames) return false;
+        const bool covered = covers(positionUs, endUs);
+        if (running) return !covered && waitingForBytes;
+        if (!covered) return true;
+        return refill && !outputLimited && !stageRunway(positionUs) && !tail(endUs, durationUs);
     }
 
     bool tail(int64_t untilUs, int64_t durationUs) const {

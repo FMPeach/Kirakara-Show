@@ -71,6 +71,7 @@ void Media::seek(double seconds) {
     failed_ = video_ && !video_->seek(std::llround(seconds * 1000000));
     loading_ = Clock::now();
     position_ = seconds;
+    waiting_ = true;
     ready_ = started_ = ended_ = false;
 }
 
@@ -82,39 +83,56 @@ bool Media::advance(Graphics& output) {
         pause();
         return false;
     }
+    auto candidate = position_;
     if (playing_ && started_) {
         if (audio_) {
-            position_ = std::max(position_, double(clock.frames) / sampleRate);
+            candidate = std::max(position_, double(clock.frames) / sampleRate);
             ended_ = clock.ended;
         } else {
-            position_ = resumeAt_ + std::chrono::duration<double>(now - anchor_).count();
-            ended_ = duration_ > 0 && position_ >= duration_;
+            candidate = resumeAt_ + std::chrono::duration<double>(now - anchor_).count();
+            ended_ = duration_ > 0 && candidate >= duration_;
         }
     }
     if (video_) {
-        // The frame-available bit may cover both the last picture before a
-        // flush and the first one after. Retry the latch on the next vsync
-        // while the old picture is still current; never advance on that image.
+        // A frame notification can straddle a flush. Only acknowledge the
+        // texture submitted by this decoder before selecting another picture.
         const bool pending = !ready_ && video_->displayedUs >= 0 &&
             output.timestamp >= 0 && output.timestamp != video_->displayedUs * 1000;
-        const bool newFrame = output.sample(pending);
-        if (newFrame && video_->displayedUs >= 0 && output.timestamp == video_->displayedUs * 1000)
+        if (output.sample(pending) && video_->displayedUs >= 0 &&
+                output.timestamp == video_->displayedUs * 1000)
             ready_ = true;
-        if (ready_ || video_->displayedUs < 0) {
-            video_->advance(std::llround(position_ * 1000000), !ready_);
+
+        const auto nextUs = std::llround(candidate * 1'000'000);
+        const auto buffer = video_->prepare(nextUs, !casting_ && !started_ && waiting_);
+        if (!casting_ && playing_ && !ended_) {
+            waiting_ = buffer.stageWait(nextUs, video_->durationUs, started_, waiting_);
+            if (waiting_) candidate = position_;
+        }
+        const auto previous = video_->displayedUs;
+        if (ready_ || previous < 0)
+            video_->present(std::llround(candidate * 1'000'000), !ready_);
+        if (casting_) {
+            if (video_->ended || previous != video_->displayedUs || video_->hasQueuedOutput())
+                waiting_ = false;
+            else if (buffer.waitingForBytes && (previous < 0 || nextUs > previous + 90'000))
+                waiting_ = true;
         }
         if (video_->failed || (video_->ended && video_->displayedUs < 0)) failed_ = true;
-        if (waiting() && started_) {
+        if (waiting_ && started_ && !ended_) {
+            // AAudio has already presented the last callback. Keep its cursor
+            // and queued PCM: seek() would close and reopen the audio device.
             if (audio_) audio_->running(false);
             started_ = false;
         }
         if (videoMaster_ && duration_ <= 0 && video_->ended && ready_)
-            ended_ = position_ >= video_->displayedUs * .000001;
+            ended_ = candidate >= video_->displayedUs * .000001;
+        if (buffer.waitingForBytes || previous != video_->displayedUs) loading_ = now;
     } else {
         ready_ = true;
     }
-    if (waiting()) loading_ = now;
-    if (!started_ && (!ready_ || (playing_ && audio_ && !clock.ready)) && now - loading_ > std::chrono::seconds(10))
+    position_ = candidate;
+    if (!started_ && (!ready_ || (playing_ && (waiting() || (audio_ && !clock.ready)))) &&
+            now - loading_ > std::chrono::seconds(10))
         failed_ = true;
     if (failed_) {
         pause();

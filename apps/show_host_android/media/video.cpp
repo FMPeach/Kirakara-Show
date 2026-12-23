@@ -1,4 +1,5 @@
 #include "video.hpp"
+#include <cmath>
 #include <memory>
 
 namespace kirakara::show::android {
@@ -19,6 +20,11 @@ bool Video::start(std::unique_ptr<Source> source, ANativeWindow* output) {
     AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, &width);
     AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, &height);
     AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_ROTATION, &rotation);
+    int32_t rate{};
+    float fps{};
+    if (AMediaFormat_getInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &rate)) fps = static_cast<float>(rate);
+    else AMediaFormat_getFloat(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, &fps);
+    if (fps >= 1 && fps <= 1000) frameUs_ = std::llround(1'000'000.0 / fps);
     started_ = AMediaCodec_configure(codec_, fmt, output, nullptr, 0) == AMEDIA_OK &&
         AMediaCodec_start(codec_) == AMEDIA_OK;
     if (started_ && source_->growing) startReader(-1);
@@ -55,8 +61,10 @@ bool Video::seek(int64_t time) {
             (!source_->growing && AMediaExtractor_seekTo(reader_, time,
                 AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC) != AMEDIA_OK))
         return false;
-    held_ = -1;
-    inputEnd_ = ended = failed = waiting_ = false;
+    // Flush invalidates every outstanding index; never release it a second time.
+    count_ = 0;
+    lastOutput_ = {};
+    inputEnd_ = outputEnd_ = ended = failed = false;
     displayedUs = -1;
     if (source_->growing) startReader(time);
     return true;
@@ -84,55 +92,65 @@ bool Video::feed(int timeoutUs) {
     return true;
 }
 
-bool Video::advance(int64_t position, bool first) {
-    if (ended || failed) return false;
-    if (source_->growing ? readFailed_.load() : !feed()) {
+// Refill on the render tick without blocking. A queued output is an index
+// owned by MediaCodec, never a second copy of the decoded image.
+VideoBuffer Video::prepare(int64_t positionUs, bool refill) {
+    if (!ended && !failed && (source_->growing ? readFailed_.load() : !feed()))
         failed = true;
-        return false;
-    }
-    ssize_t due = -1;
-    int64_t pts{};
-    for (int n = 0; n < 6 && !ended; ++n) {
-        if (held_ < 0) {
-            held_ = AMediaCodec_dequeueOutputBuffer(codec_, &info_, 0);
-            if (held_ == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
-                    held_ == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
-            if (held_ < 0) {
-                failed = held_ != AMEDIACODEC_INFO_TRY_AGAIN_LATER;
-                break;
-            }
+
+    VideoBuffer buffer;
+    if (displayedUs >= 0) buffer.append(displayedUs, frameUs_);
+    for (int i = 0; i < count_; ++i) buffer.append(queue_[i].pts, frameUs_);
+    for (int n = 0; n < 6 && !failed && !outputEnd_ && count_ < capacity; ++n) {
+        // Keep the old one-future-frame footprint during local playback.
+        if (count_ && queue_[count_ - 1].pts > positionUs &&
+                (!refill || buffer.stageRunway(positionUs))) break;
+        AMediaCodecBufferInfo info{};
+        const auto index = AMediaCodec_dequeueOutputBuffer(codec_, &info, 0);
+        if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
+                index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+        if (index < 0) {
+            failed = index != AMEDIACODEC_INFO_TRY_AGAIN_LATER;
+            break;
         }
-        const bool eos = info_.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
-        if (!info_.size) {
-            AMediaCodec_releaseOutputBuffer(codec_, held_, false);
-            held_ = -1;
-            ended = eos;
+        outputEnd_ = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+        if (!info.size) {
+            AMediaCodec_releaseOutputBuffer(codec_, index, false);
             continue;
         }
-        if (info_.presentationTimeUs > position && (!first || due >= 0)) break;
-        if (due >= 0) {
-            AMediaCodec_releaseOutputBuffer(codec_, due, false);
-        }
-        due = held_;
-        pts = info_.presentationTimeUs;
-        held_ = -1;
-        ended = eos;
+        queue_[count_++] = {index, info.presentationTimeUs};
+        lastOutput_ = std::chrono::steady_clock::now();
+        buffer.append(info.presentationTimeUs, frameUs_);
     }
-    if (ended || due >= 0 || held_ >= 0) {
-        waiting_ = false;
-    } else if (source_->growing && source_->growing->waiting &&
-            (displayedUs < 0 || position > displayedUs + 90000)) {
-        // Only a missing byte range can freeze the master. A queued future
-        // frame (VFR), slow surface or missed vsync alone never qualifies.
-        waiting_ = true;
+    buffer.eos = outputEnd_;
+    buffer.waitingForBytes = source_->growing && source_->growing->waiting;
+    // Some codecs stop producing until we return an output slot. Don't
+    // strand a covered, full local queue waiting for an unreachable depth.
+    if (refill && count_ && !buffer.waitingForBytes && queue_[count_ - 1].pts > positionUs &&
+            std::chrono::steady_clock::now() - lastOutput_ >= std::chrono::milliseconds(250))
+        buffer.outputLimited = true;
+    // Keep the existing first-picture policy for a non-zero first PTS.
+    if (buffer.frames && (displayedUs < 0 || displayedUs > positionUs))
+        buffer.startUs = std::min(buffer.startUs, positionUs);
+    return buffer;
+}
+
+void Video::present(int64_t positionUs, bool first) {
+    int due = 0;
+    while (due < count_ && queue_[due].pts <= positionUs) ++due;
+    if (!due && first && count_) due = 1;
+    if (due) {
+        for (int i = 0; i < due - 1; ++i)
+            AMediaCodec_releaseOutputBuffer(codec_, queue_[i].index, false);
+        const auto frame = queue_[due - 1];
+        if (AMediaCodec_releaseOutputBufferAtTime(codec_, frame.index, frame.pts * 1000) != AMEDIA_OK)
+            failed = true;
+        else
+            displayedUs = frame.pts;
+        std::move(queue_ + due, queue_ + count_, queue_);
+        count_ -= due;
     }
-    if (due < 0) return false;
-    if (AMediaCodec_releaseOutputBufferAtTime(codec_, due, pts * 1000) != AMEDIA_OK) {
-        failed = true;
-        return false;
-    }
-    displayedUs = pts;
-    return true;
+    ended = outputEnd_ && !count_;
 }
 
 } // namespace kirakara::show::android
