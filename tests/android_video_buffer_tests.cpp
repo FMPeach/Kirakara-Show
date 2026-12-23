@@ -1,5 +1,9 @@
 #include "../apps/show_host_android/media/video_buffer.hpp"
 
+#include "../apps/show_host/stage/native_stage_program_clock.h"
+#include "../apps/show_host/cast/cast_program_clock.h"
+
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -12,9 +16,75 @@ void expect(bool ok, const char* message) {
         std::exit(1);
     }
 }
+
+// Drive the real Windows clocks with the same decoded timeline as Android.
+// No platform decoder, audio device or simulated download speed is involved.
+void compareWindowsClocks() {
+    NativeStageProgramClock stage;
+    CastProgramClock cast;
+    NativeStageProgramClockInput local;
+    CastProgramClockInput stream;
+    local.has_video = stream.has_video = true;
+    local.has_audio_clock = stream.has_audio_clock = true;
+    local.end_on_audio_eof = stream.end_on_audio_eof = true;
+    local.playback_requested = stream.playback_requested = true;
+    local.video_buffer.availability = MfD3D11VideoAvailability::ready;
+    stream.video_buffer.availability = CastVideoBufferAvailability::ready;
+
+    auto step = [&](int64_t cursor, int64_t end, bool bytes,
+                    VideoPhase stagePhase, VideoPhase castPhase) {
+        VideoBuffer image;
+        image.append(0, end);
+        image.waitingForBytes = bytes;
+        local.video_buffer.frame_count = stream.video_buffer.frame_count = image.frames;
+        local.video_buffer.end_seconds = stream.video_buffer.end_seconds = end / 1e6;
+        local.video_buffer.source_buffering_state = bytes
+            ? MfD3D11VideoSourceBufferingState::waiting_for_bytes
+            : MfD3D11VideoSourceBufferingState::not_buffering;
+        local.audio_position_seconds = stream.audio_position_seconds = cursor / 1e6;
+        const auto localPoint = std::llround(stage.position_seconds() * 1e6);
+        const auto castPoint = std::llround(cast.position_seconds() * 1e6);
+        const auto a = stage.update(local);
+        const auto b = cast.update(stream);
+        auto compare = [&](bool casting, VideoPhase phase, int64_t anchor, bool playing, double time) {
+            const auto candidate = phase == VideoPhase::playing ? std::max(cursor, anchor) : anchor;
+            const auto decision = image.decide(candidate, 0, phase, casting);
+            expect(decision.wait == !playing, casting ? "Cast gate mismatch" : "Stage gate mismatch");
+            expect((decision.acceptPosition ? candidate : anchor) == std::llround(time * 1e6),
+                   casting ? "Cast anchor mismatch" : "Stage anchor mismatch");
+        };
+        compare(false, stagePhase, localPoint, a.state == NativeStageProgramClockState::playing,
+                a.position_seconds);
+        compare(true, castPhase, castPoint, b.state == CastProgramClockState::playing,
+                b.position_seconds);
+    };
+
+    using enum VideoPhase;
+    step(0, 45'000, false, priming, priming);
+    step(0, 165'000, true, priming, priming);          // read-ahead alone is safe
+    step(100'000, 120'000, true, playing, playing);   // only Cast stops
+    step(145'000, 120'000, false, playing, priming);  // Stage drops a late picture
+    step(160'000, 120'000, true, playing, priming);   // now Stage must stop, too
+    stage.pause_at(stage.position_seconds(), 1.);
+    cast.pause_at(cast.position_seconds(), 1.);
+    step(160'000, 175'000, true, priming, resuming);  // interrupted refill vs safe Cast resume
+    step(165'000, 330'000, true, priming, playing);
+    step(300'000, 365'000, false, playing, playing);
+    stage.pause_at(stage.position_seconds(), 2.);
+    cast.pause_at(cast.position_seconds(), 2.);
+    step(300'000, 365'000, false, resuming, resuming);
+    step(410'000, 365'000, true, playing, playing);   // neither advances into a hole
+    step(420'000, 405'000, true, priming, priming);   // 105 ms releases Stage only
+    step(430'000, 600'000, true, playing, priming);
+    stage.discontinuity(0, 3.);
+    cast.discontinuity(0, 3.);
+    step(0, 165'000, false, priming, priming);
 }
+} // namespace
 
 int main() {
+    compareWindowsClocks();
+
     VideoBuffer window;
     expect(!window.covers(0, window.endUs), "empty queue covered zero");
     window.append(10'000, 40'000);

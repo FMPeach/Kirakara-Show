@@ -43,7 +43,11 @@ if(KIRAKARA_BUILD_TESTS)
     target_compile_features(kirakara_show_android_cast_timing_tests PRIVATE cxx_std_20)
     add_test(NAME kirakara_show_android_cast_timing_tests COMMAND kirakara_show_android_cast_timing_tests)
 
-    add_executable(kirakara_show_android_video_buffer_tests tests/android_video_buffer_tests.cpp)
+    add_executable(kirakara_show_android_video_buffer_tests
+        tests/android_video_buffer_tests.cpp
+        apps/show_host/stage/native_stage_program_clock.cpp
+        apps/show_host/cast/cast_program_clock.cpp
+        apps/show_host/cast/cast_video_buffer_state.cpp)
     target_compile_features(kirakara_show_android_video_buffer_tests PRIVATE cxx_std_20)
     add_test(NAME kirakara_show_android_video_buffer_tests COMMAND kirakara_show_android_video_buffer_tests)
 
