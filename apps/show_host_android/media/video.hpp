@@ -21,6 +21,7 @@ public:
     ~Video();
     bool start(std::unique_ptr<Source> source, ANativeWindow* output);
     VideoBuffer prepare(int64_t positionUs, LookAhead ahead);
+    bool cacheComplete() const { return source_->growing && source_->growing->complete(); }
     void present(int64_t positionUs, bool first);
     bool seek(int64_t positionUs);
 

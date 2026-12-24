@@ -36,6 +36,28 @@ CastVideoBufferSnapshot ready_buffer(
 }  // namespace
 
 int main() {
+    {
+        CastProgramClock progressive;
+        CastProgramClockInput in;
+        in.has_video = in.has_audio_clock = in.playback_requested = true;
+        in.video_buffer = ready_buffer(0, 0.25);
+        expect(progressive.update(in).request_audio_play, "progressive startup failed");
+        in.monotonic_seconds = 1.0;
+        in.audio_position_seconds = 0.23;
+        expect(progressive.update(in).request_audio_pause, "low water did not pause");
+        // MF needs time to distinguish a pending network read from late decode.
+        in.monotonic_seconds = 1.15;
+        in.video_buffer.waiting_for_bytes = true;
+        expect(!progressive.update(in).request_audio_play, "byte wait restarted audio");
+        in.video_buffer = ready_buffer(0.22, 0.5);
+        in.monotonic_seconds = 1.99;
+        expect(!progressive.update(in).request_audio_play, "late byte wait went unnoticed");
+        in.monotonic_seconds = 2.0;
+        const auto resumed = progressive.update(in);
+        expect(resumed.request_audio_play, "late signal extended the refill deadline");
+        expect_near(resumed.position_seconds, 0.23, "network wait lost the held candidate");
+    }
+
     CastProgramClock clock;
     clock.reset(1.0, 100.0);
     expect(clock.state() == CastProgramClockState::idle,

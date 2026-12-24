@@ -100,4 +100,4 @@ std::function<bool()> make_local_cache_completion_probe(
 // additional network prebuffer or change App/Show's public ABI.
 HRESULT create_observed_source_byte_stream(IMFByteStream* source,
     std::shared_ptr<MfSourceByteStreamReads> reads,
-    IMFByteStream** result, const std::wstring& source_url = {});
+    IMFByteStream** result, std::function<bool()> cache_complete = {});

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../show_host_shared/network_refill.hpp"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -47,6 +49,20 @@ struct VideoBuffer {
         }
         const bool wait = stageWait(positionUs, durationUs, phase == VideoPhase::playing, refill);
         return {wait, !wait};
+    }
+
+    VideoDecision playback(int64_t positionUs, int64_t durationUs, VideoPhase phase,
+                           bool cast, host::NetworkRefill& refill, double now,
+                           bool cacheComplete) const {
+        auto decision = decide(positionUs, durationUs, phase, cast);
+        if (phase == VideoPhase::playing) {
+            if (decision.wait) refill.begin(now, waitingForBytes);
+        } else {
+            const bool complete = cacheComplete ||
+                tail(cast && !outputLimited ? continuousUs : endUs, durationUs);
+            decision.wait = refill.wait(now, decision.wait, waitingForBytes, complete);
+        }
+        return decision;
     }
 
     bool stageRunway(int64_t positionUs) const {

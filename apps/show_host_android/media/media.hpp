@@ -56,7 +56,8 @@ private:
     double position_{}, duration_{}, resumeAt_{};
     bool casting_{}, waiting_{true};
     bool playing_{}, ready_{}, started_{}, ended_{}, failed_{}, videoMaster_{};
-    Clock::time_point anchor_{}, loading_{};
+    host::NetworkRefill refill_;
+    Clock::time_point anchor_{}, loading_{}, nextCacheCheck_{};
 };
 
 } // namespace kirakara::show::android

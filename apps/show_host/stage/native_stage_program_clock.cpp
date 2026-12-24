@@ -107,10 +107,7 @@ bool video_is_truly_unavailable(
     // audio there turns a dropped frame into a random pause. Native Stage only
     // stops after source-level evidence (an MF buffering event or a stalled/
     // failed HTTP byte read). Recovery still waits for queue coverage/runway.
-    return input.video_buffer.source_buffering_state
-            == MfD3D11VideoSourceBufferingState::buffering
-        || input.video_buffer.source_buffering_state
-            == MfD3D11VideoSourceBufferingState::waiting_for_bytes;
+    return source_waiting_for_data(input.video_buffer.source_buffering_state);
 }
 
 }  // namespace
@@ -122,6 +119,7 @@ NativeStageProgramClock::NativeStageProgramClock(
 void NativeStageProgramClock::reset(
         double position_seconds, double monotonic_seconds) {
     std::lock_guard lock(mutex_);
+    refill_ = {};
     position_seconds_ = finite_non_negative(position_seconds);
     state_ = NativeStageProgramClockState::idle;
     paused_requires_video_runway_ = false;
@@ -130,16 +128,13 @@ void NativeStageProgramClock::reset(
 
 void NativeStageProgramClock::discontinuity(
         double position_seconds, double monotonic_seconds) {
-    std::lock_guard lock(mutex_);
-    position_seconds_ = finite_non_negative(position_seconds);
-    state_ = NativeStageProgramClockState::idle;
-    paused_requires_video_runway_ = false;
-    anchor(position_seconds_, monotonic_seconds);
+    reset(position_seconds, monotonic_seconds);
 }
 
 void NativeStageProgramClock::pause_at(
         double position_seconds, double monotonic_seconds) {
     std::lock_guard lock(mutex_);
+    refill_.cancel();
     position_seconds_ = finite_non_negative(position_seconds);
     if (state_ != NativeStageProgramClockState::paused) {
         paused_requires_video_runway_ =
@@ -166,6 +161,7 @@ NativeStageProgramClockUpdate NativeStageProgramClock::update(
         input.has_audio_stream || input.has_audio_clock;
 
     if (!input.playback_requested) {
+        refill_.cancel();
         if (state_ != NativeStageProgramClockState::paused) {
             paused_requires_video_runway_ =
                 state_ == NativeStageProgramClockState::priming
@@ -255,8 +251,14 @@ NativeStageProgramClockUpdate NativeStageProgramClock::update(
 
     if (state_ == NativeStageProgramClockState::priming
             || state_ == NativeStageProgramClockState::buffering) {
-        if (!video_ready_to_resume(
-                input, position_seconds_, config_, true)) {
+        const auto& buffer = input.video_buffer;
+        const bool ready = video_ready_to_resume(
+            input, position_seconds_, config_, true);
+        const bool complete = !input.has_video || buffer.cache_complete
+            || buffer.availability == MfD3D11VideoAvailability::end_of_stream
+            || buffer_covers_declared_end(buffer, config_.timestamp_tolerance_seconds);
+        if (refill_.wait(now, !ready,
+                source_waiting_for_data(buffer.source_buffering_state), complete)) {
             auto update = result();
             update.request_audio_pause = has_audio_stream
                 && previous_state != NativeStageProgramClockState::priming
@@ -296,6 +298,7 @@ NativeStageProgramClockUpdate NativeStageProgramClock::update(
     }
 
     if (video_is_truly_unavailable(input, candidate, config_)) {
+        refill_.begin(now, source_waiting_for_data(input.video_buffer.source_buffering_state));
         state_ = NativeStageProgramClockState::buffering;
         anchor(position_seconds_, now);
         auto update = result();
@@ -345,5 +348,6 @@ NativeStageVideoBufferSnapshot native_stage_buffer_snapshot(
     snapshot.source_duration_seconds = status.source_duration_seconds;
     snapshot.availability = status.availability;
     snapshot.source_buffering_state = status.source_buffering_state;
+    snapshot.cache_complete = status.cache_complete;
     return snapshot;
 }

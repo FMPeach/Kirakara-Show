@@ -42,6 +42,11 @@ enum class MfD3D11VideoSourceBufferingState : std::uint32_t {
     waiting_for_bytes,
 };
 
+constexpr bool source_waiting_for_data(MfD3D11VideoSourceBufferingState state) noexcept {
+    return state == MfD3D11VideoSourceBufferingState::buffering
+        || state == MfD3D11VideoSourceBufferingState::waiting_for_bytes;
+}
+
 struct MfD3D11VideoDecoderConfig {
     // Existing Stage callers keep BGRA by default. Native NV12 is opt-in so a
     // partially migrated Cast path cannot accidentally feed NV12 to D2D.
@@ -54,9 +59,8 @@ struct MfD3D11VideoDecoderConfig {
     // Cast cache files can grow while Source Reader is waiting. Native Stage
     // keeps its historical bounded retry unless this is explicitly enabled.
     bool observe_local_source_growth{};
-    // Native Stage opts into Source Reader's asynchronous callback only for
-    // HTTP sources, observing buffering events and byte reads below decoding.
-    // Other consumers, including Cast, retain the existing synchronous reader.
+    // Observe MF events and byte reads below decoding for HTTP sources only.
+    // Local files retain the synchronous reader.
     bool observe_source_buffering_events{};
 };
 
@@ -113,6 +117,7 @@ struct MfD3D11VideoBufferStatus {
         MfD3D11VideoAvailability::idle};
     MfD3D11VideoSourceBufferingState source_buffering_state{
         MfD3D11VideoSourceBufferingState::unknown};
+    bool cache_complete{};
     std::int32_t hresult{};
     std::uint64_t format_change_count{};
 };
@@ -212,7 +217,7 @@ public:
 
     [[nodiscard]] MfD3D11VideoBufferStatus buffer_status(
         const std::wstring& source,
-        std::uint64_t timeline_revision) const;
+        std::uint64_t timeline_revision, bool check_cache = false) const;
 
 private:
     struct Impl;

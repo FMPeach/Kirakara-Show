@@ -19,6 +19,8 @@ struct CastVideoBufferSnapshot {
     double source_duration_seconds{};
     CastVideoBufferAvailability availability{
         CastVideoBufferAvailability::idle};
+    bool waiting_for_bytes{};
+    bool cache_complete{};
 };
 
 struct CastVideoBufferWatermarks {

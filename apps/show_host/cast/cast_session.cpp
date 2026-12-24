@@ -1063,6 +1063,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
         decoder_config.max_queued_bytes = kCastDecodedByteCapacity;
         decoder_config.decode_ahead_seconds = kCastDecodeAheadSeconds;
         decoder_config.observe_local_source_growth = true;
+        decoder_config.observe_source_buffering_events = true;
         host.cast.video_decoder.stop();
         if (!host.cast.video_decoder.start(
                 cast_device, decoder_config,
@@ -1706,7 +1707,9 @@ void render_cast_frame(CastSession& cast) {
 
     const auto decoder_buffer = has_video
         ? host.cast.video_decoder.buffer_status(
-            host.playback.current_media.video, video_revision)
+            host.playback.current_media.video, video_revision,
+            host.playback.video_buffering.load()
+                && host.cast.program_clock.state() == CastProgramClockState::underflow)
         : MfD3D11VideoBufferStatus{};
     const bool picture_committed = has_video && playing
         && !lifecycle.start_gate_pending && !lifecycle.holding_previous_output
@@ -2003,6 +2006,8 @@ CastVideoBufferSnapshot cast_buffer_snapshot(
     snapshot.end_seconds = status.buffered_end_seconds;
     snapshot.source_duration_seconds = status.source_duration_seconds;
     snapshot.availability = cast_buffer_availability(status.availability);
+    snapshot.waiting_for_bytes = source_waiting_for_data(status.source_buffering_state);
+    snapshot.cache_complete = status.cache_complete;
     return snapshot;
 }
 

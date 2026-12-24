@@ -308,9 +308,23 @@ public:
     }
 
     void observe_reads(std::uint64_t generation,
-            std::shared_ptr<MfSourceByteStreamReads> reads) {
+            std::shared_ptr<MfSourceByteStreamReads> reads,
+            std::function<bool()> cache_complete) {
         byte_reads_.store(std::make_shared<const ByteReads>(
-            ByteReads{generation, std::move(reads)}), std::memory_order_release);
+            ByteReads{generation, std::move(reads), std::move(cache_complete)}),
+            std::memory_order_release);
+    }
+
+    // Only queried by buffer_status under the decoder lock during a refill.
+    bool cache_complete() {
+        const auto reads = byte_reads_.load(std::memory_order_acquire);
+        if (!reads || !reads->cache_complete ||
+                reads->generation != unpack_generation(packed_.load(std::memory_order_acquire)))
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_cache_check_) return false;
+        next_cache_check_ = now + std::chrono::milliseconds(100);
+        return reads->cache_complete();
     }
 
     void deactivate(std::uint64_t generation) noexcept {
@@ -355,7 +369,9 @@ private:
     struct ByteReads {
         std::uint64_t generation;
         std::shared_ptr<MfSourceByteStreamReads> reads;
+        std::function<bool()> cache_complete;
     };
+    std::chrono::steady_clock::time_point next_cache_check_{};
     std::atomic<std::shared_ptr<const ByteReads>> byte_reads_;
     static constexpr std::uint64_t kStateBits = 2;
     static constexpr std::uint64_t kStateMask =
@@ -691,11 +707,16 @@ public:
             }
             if (SUCCEEDED(hr)) {
                 byte_reads_ = std::make_shared<MfSourceByteStreamReads>();
+                QWORD length{};
+                std::function<bool()> complete;
+                if (SUCCEEDED(byte_stream_->GetLength(&length))) {
+                    complete = make_local_cache_completion_probe(url, length);
+                }
                 source_buffering_signal_->observe_reads(
-                    active_source_generation_, byte_reads_);
+                    active_source_generation_, byte_reads_, complete);
                 IMFByteStream* observed{};
                 hr = create_observed_source_byte_stream(
-                    byte_stream_, byte_reads_, &observed, url);
+                    byte_stream_, byte_reads_, &observed, std::move(complete));
                 if (SUCCEEDED(hr)) {
                     release(byte_stream_);
                     byte_stream_ = observed;
@@ -1930,7 +1951,7 @@ struct MfD3D11VideoDecoder::Impl {
 
     MfD3D11VideoBufferStatus buffer_status(
             const std::wstring& source,
-            std::uint64_t timeline_revision) const {
+            std::uint64_t timeline_revision, bool check_cache) const {
         std::lock_guard lock(mutex);
         MfD3D11VideoBufferStatus status;
         if (decoded.source != source
@@ -1958,6 +1979,8 @@ struct MfD3D11VideoDecoder::Impl {
         status.source_buffering_state = live_source_state
                 != MfD3D11VideoSourceBufferingState::unknown
             ? live_source_state : decoded.source_buffering_state;
+        status.cache_complete = check_cache && source_buffering_signal
+            && source_buffering_signal->cache_complete();
         status.hresult = static_cast<std::int32_t>(decoded.hresult);
         status.source_duration_seconds = decoded.source_duration_seconds;
         status.format_change_count = decoded.format_change_count;
@@ -2394,7 +2417,7 @@ MfD3D11VideoDecoder::Picture MfD3D11VideoDecoder::picture_for(
 
 MfD3D11VideoBufferStatus MfD3D11VideoDecoder::buffer_status(
         const std::wstring& source,
-        std::uint64_t timeline_revision) const {
-    return impl_ ? impl_->buffer_status(source, timeline_revision)
+        std::uint64_t timeline_revision, bool check_cache) const {
+    return impl_ ? impl_->buffer_status(source, timeline_revision, check_cache)
                  : MfD3D11VideoBufferStatus{};
 }

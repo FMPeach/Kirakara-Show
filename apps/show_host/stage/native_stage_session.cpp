@@ -790,7 +790,8 @@ std::optional<NativeStageLyricSample> service_native_stage_program(ShowHost& hos
         decoder_state);
     const auto decoder_status =
         host.native_stage.stage_video_decoder.buffer_status(
-            host.playback.current_media.video, generation);
+            host.playback.current_media.video, generation,
+            clock_state == NativeStageProgramClockState::buffering);
 
     NativeStageProgramClockInput input;
     input.monotonic_seconds = native_stage_monotonic_seconds();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../media/mf_d3d11_video_decoder.h"
+#include "../../show_host_shared/network_refill.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@ struct NativeStageVideoBufferSnapshot {
         MfD3D11VideoAvailability::idle};
     MfD3D11VideoSourceBufferingState source_buffering_state{
         MfD3D11VideoSourceBufferingState::unknown};
+    bool cache_complete{};
 };
 
 struct NativeStageProgramClockConfig {
@@ -85,6 +87,7 @@ private:
     [[nodiscard]] NativeStageProgramClockUpdate result() const noexcept;
 
     NativeStageProgramClockConfig config_;
+    kirakara::show::host::NetworkRefill refill_;
     mutable std::mutex mutex_;
     NativeStageProgramClockState state_{NativeStageProgramClockState::idle};
     // A user pause can interrupt either normal playback or an internal

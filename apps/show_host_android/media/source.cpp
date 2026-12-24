@@ -37,6 +37,11 @@ bool GrowingFile::open(AMediaExtractor* reader, const std::string& spec) {
     return AMediaExtractor_setDataSourceCustom(reader, data_) == AMEDIA_OK;
 }
 
+bool GrowingFile::complete() const {
+    struct stat st{};
+    return fstat(fd_, &st) == 0 && st.st_size >= length_;
+}
+
 ssize_t GrowingFile::read(off64_t offset, void* dst, size_t n) {
     using namespace std::chrono;
     if (offset < 0 || offset >= length_) return -1;

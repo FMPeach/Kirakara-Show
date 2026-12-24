@@ -90,11 +90,8 @@ std::wstring local_cache_path(const std::wstring& url) {
 
 class ReadDispatch {
 public:
-    ReadDispatch(IMFByteStream* source, const std::wstring& url) {
-        QWORD length{};
-        if (SUCCEEDED(source->GetLength(&length))) {
-            cache_available_ = make_local_cache_completion_probe(url, length);
-        }
+    explicit ReadDispatch(std::function<bool()> cache_complete)
+        : cache_available_(std::move(cache_complete)) {
         status = MFAllocateWorkQueue(&queue);
     }
     ~ReadDispatch() {
@@ -384,18 +381,17 @@ std::function<bool()> make_local_cache_completion_probe(
             }
         }
         // Do not latch a .part file's size: a failed attempt can truncate it
-        // before retrying. This is queried only for an outstanding slow read,
-        // not on every frame of normal playback.
+        // before retrying. Only slow reads and mid-song refills check it.
         return downloaded >= source_length;
     };
 }
 
 HRESULT create_observed_source_byte_stream(IMFByteStream* source,
         std::shared_ptr<MfSourceByteStreamReads> reads, IMFByteStream** result,
-        const std::wstring& source_url) {
+        std::function<bool()> cache_complete) {
     if (!source || !reads || !result) return E_POINTER;
     *result = nullptr;
-    const auto dispatch = std::make_shared<ReadDispatch>(source, source_url);
+    const auto dispatch = std::make_shared<ReadDispatch>(std::move(cache_complete));
     if (FAILED(dispatch->status)) return dispatch->status;
     *result = new (std::nothrow) ObservedByteStream(source, std::move(reads), dispatch);
     return *result ? S_OK : E_OUTOFMEMORY;

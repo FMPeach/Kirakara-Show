@@ -33,7 +33,8 @@ NativeStageVideoBufferSnapshot ready_buffer(
 
 int main() {
     // HTTP byte waits may target future read-ahead. They only stop playback
-    // once current coverage runs out, never an already-ready start/recovery.
+    // once current coverage runs out. Refilling has a minimum wait, but
+    // read-ahead must not keep extending that deadline.
     {
         NativeStageProgramClock byte_wait_clock;
         NativeStageProgramClockInput byte_wait;
@@ -58,6 +59,12 @@ int main() {
         byte_wait.video_buffer = ready_buffer(0.0, 0.3, 8);
         byte_wait.video_buffer.source_buffering_state =
             MfD3D11VideoSourceBufferingState::waiting_for_bytes;
+        byte_wait.monotonic_seconds = 1.499;
+        action = byte_wait_clock.update(byte_wait);
+        expect(action.state == NativeStageProgramClockState::buffering
+                && !action.request_audio_play && !action.request_audio_pause,
+            "refill released early or issued repeated audio commands");
+        byte_wait.monotonic_seconds = 1.5;
         action = byte_wait_clock.update(byte_wait);
         expect(action.state == NativeStageProgramClockState::playing
                 && action.request_audio_play,

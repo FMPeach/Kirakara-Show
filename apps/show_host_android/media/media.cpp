@@ -58,6 +58,7 @@ bool Media::start(Prepared& source, Graphics& output) {
 }
 
 void Media::pause() {
+    refill_.cancel();
     loading_ = Clock::now();
     if (audio_) audio_->running(false);
     // A covered Cast resume only needs low water. Stage preserves an
@@ -68,6 +69,7 @@ void Media::pause() {
 
 void Media::setCasting(bool active) {
     if (casting_ == active) return;
+    refill_ = {};
     casting_ = active;
     if (audio_) {
         audio_->running(false);
@@ -79,6 +81,7 @@ void Media::setCasting(bool active) {
 }
 
 void Media::seek(double seconds) {
+    refill_ = {};
     if (audio_) {
         audio_->running(false);
         audio_->seek(std::llround(seconds * sampleRate));
@@ -124,7 +127,13 @@ bool Media::advance(Graphics& output) {
             : phase == VideoPhase::priming ? LookAhead::stage : LookAhead::next;
         const auto buffer = video_->prepare(nextUs, ahead);
         if (playing_ && !ended_) {
-            const auto decision = buffer.decide(nextUs, video_->durationUs, phase, casting_);
+            bool complete = false;
+            if (refill_.pending() && now >= nextCacheCheck_) {
+                complete = video_->cacheComplete();
+                nextCacheCheck_ = now + std::chrono::milliseconds(100);
+            }
+            const auto decision = buffer.playback(nextUs, video_->durationUs, phase, casting_,
+                refill_, std::chrono::duration<double>(now.time_since_epoch()).count(), complete);
             waiting_ = decision.wait;
             if (!decision.acceptPosition) candidate = position_;
         }

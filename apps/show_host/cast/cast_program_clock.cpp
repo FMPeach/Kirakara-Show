@@ -35,20 +35,20 @@ CastProgramClock::CastProgramClock(
 void CastProgramClock::reset(
         double position_seconds, double monotonic_seconds) {
     std::lock_guard lock(mutex_);
+    refill_ = {};
     state_ = CastProgramClockState::idle;
     anchor(position_seconds, monotonic_seconds);
 }
 
 void CastProgramClock::discontinuity(
         double position_seconds, double monotonic_seconds) {
-    std::lock_guard lock(mutex_);
-    state_ = CastProgramClockState::idle;
-    anchor(position_seconds, monotonic_seconds);
+    reset(position_seconds, monotonic_seconds);
 }
 
 void CastProgramClock::pause_at(
         double position_seconds, double monotonic_seconds) {
     std::lock_guard lock(mutex_);
+    refill_.cancel();
     if (state_ != CastProgramClockState::idle
             && state_ != CastProgramClockState::ended
             && state_ != CastProgramClockState::fatal_error) {
@@ -75,6 +75,7 @@ CastProgramClockUpdate CastProgramClock::update(
             == CastVideoBufferAvailability::end_of_stream;
 
     if (!input.playback_requested) {
+        refill_.cancel();
         if (state_ == CastProgramClockState::playing
                 && input.has_audio_clock) {
             position_seconds_ = std::max(position_seconds_, audio_position);
@@ -169,9 +170,15 @@ CastProgramClockUpdate CastProgramClock::update(
 
     if (state_ == CastProgramClockState::priming
             || state_ == CastProgramClockState::underflow) {
-        if (input.has_video && !hold_video_tail_for_audio
-                && !cast_video_buffer_reached_high_water(
-                    input.video_buffer, position_seconds_, watermarks_)) {
+        const auto& buffer = input.video_buffer;
+        const bool ready = !input.has_video || hold_video_tail_for_audio
+            || cast_video_buffer_reached_high_water(buffer, position_seconds_, watermarks_);
+        const bool complete = !input.has_video || buffer.cache_complete
+            || buffer.availability == CastVideoBufferAvailability::end_of_stream
+            || (buffer.source_duration_seconds > 0.0 && buffer.frame_count
+                && buffer.end_seconds + watermarks_.timestamp_tolerance_seconds
+                    >= buffer.source_duration_seconds);
+        if (refill_.wait(now, !ready, buffer.waiting_for_bytes, complete)) {
             auto update = result();
             update.request_audio_pause = has_audio_stream
                 && previous_state != CastProgramClockState::priming
@@ -233,6 +240,7 @@ CastProgramClockUpdate CastProgramClock::update(
                 watermarks_.timestamp_tolerance_seconds)) {
             position_seconds_ = candidate;
         }
+        refill_.begin(now, input.video_buffer.waiting_for_bytes);
         state_ = CastProgramClockState::underflow;
         anchor(position_seconds_, now);
         auto update = result();

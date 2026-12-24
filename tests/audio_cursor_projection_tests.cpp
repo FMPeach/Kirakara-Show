@@ -418,6 +418,7 @@ void test_buffer_gates() {
             && stage_wait.request_audio_pause,
         "a genuine byte wait did not pause Stage audio");
     s.video_buffer.end_seconds = 1.220;
+    s.monotonic_seconds = 1.0;
     const auto stage_resumed = stage.update(s);
     expect(stage_resumed.state == NativeStageProgramClockState::playing
             && stage_resumed.request_audio_play && stage_resumed.request_audio_seek,

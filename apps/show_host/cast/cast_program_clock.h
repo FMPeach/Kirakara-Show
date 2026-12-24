@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cast_video_buffer_state.h"
+#include "../../show_host_shared/network_refill.hpp"
 
 #include <cstdint>
 #include <mutex>
@@ -65,6 +66,7 @@ private:
     [[nodiscard]] CastProgramClockUpdate result() const noexcept;
 
     CastVideoBufferWatermarks watermarks_;
+    kirakara::show::host::NetworkRefill refill_;
     mutable std::mutex mutex_;
     CastProgramClockState state_{CastProgramClockState::idle};
     double position_seconds_{};

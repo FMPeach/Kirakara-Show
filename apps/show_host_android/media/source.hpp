@@ -9,6 +9,7 @@ namespace kirakara::show::android {
 struct GrowingFile {
     ~GrowingFile();
     bool open(AMediaExtractor* reader, const std::string& spec);
+    bool complete() const;
     std::atomic<bool> waiting{}, interrupted{}, failed{};
     std::atomic<bool> streaming{};
 
