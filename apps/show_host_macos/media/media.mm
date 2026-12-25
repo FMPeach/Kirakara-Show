@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include "video_refill.hpp"
 #include "signalsmith-stretch.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -415,6 +416,21 @@ AVMutableAudioMixInputParameters* make_tap_input_params(
     return params;
 }
 
+// The App's final file appears when its completed .part is renamed.
+// Never accept filesystem hints from a remote server.
+NSString* loopback_cache_path(NSURL* url) {
+    if (![url.scheme isEqualToString:@"http"] || ![url.host isEqualToString:@"127.0.0.1"] ||
+        !url.port || ![url.path hasPrefix:@"/cache/"]) return nil;
+    NSURLComponents* parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    parts.percentEncodedQuery = [parts.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+"
+                                                                                   withString:@"%20"];
+    for (NSURLQueryItem* item in parts.queryItems) {
+        if ([item.name isEqualToString:@"kirakara-cache"] && [item.value hasPrefix:@"/"] &&
+            ![item.value hasPrefix:@"//"] && ![item.value hasSuffix:@".part"]) return item.value;
+    }
+    return nil;
+}
+
 struct PreparedAsset {
     bool ok{false};
     bool is_remote{false};
@@ -600,6 +616,9 @@ struct Media::Impl {
     bool audio_composition_mode{false};
     bool video_is_remote{false};
     bool audio_is_remote{false};
+    VideoRefill refill;
+    NSString* cache_path{nil};
+    double next_cache_check{};
     std::shared_ptr<JointStart> joint_start;
     bool video_paused_for_audio_buffering{false};
 
@@ -733,6 +752,9 @@ struct Media::Impl {
         audio_composition_mode = false;
         video_is_remote = false;
         audio_is_remote = false;
+        refill = {};
+        cache_path = nil;
+        next_cache_check = 0;
         video_paused_for_audio_buffering = false;
         video_duration = 0.0;
         audio_duration = 0.0;
@@ -876,6 +898,27 @@ struct Media::Impl {
         joint_start = std::make_shared<JointStart>();
     }
 
+    bool video_complete(double now) {
+        if (callback_state->video_ended.load()) return true;
+        if (refill.pending() && now < next_cache_check) return false;
+        next_cache_check = now + 0.1;
+        if (cache_path && [[NSFileManager defaultManager] fileExistsAtPath:cache_path]) {
+            video_is_remote = false;
+            return true;
+        }
+        const double duration = current_video_duration();
+        if (duration > 0) {
+            const CMTime position = video_player.currentTime;
+            if (cmtime_to_seconds(position) >= duration - 0.05) return true;
+            for (NSValue* value in video_item.loadedTimeRanges) {
+                const CMTimeRange range = value.CMTimeRangeValue;
+                if (CMTimeRangeContainsTime(range, position) &&
+                    cmtime_to_seconds(CMTimeRangeGetEnd(range)) >= duration - 0.05) return true;
+            }
+        }
+        return false;
+    }
+
     void start_together(AVPlayer* audio) {
         const auto attempt = joint_start;
         if (CMTIME_IS_VALID(attempt->scheduled)) {
@@ -893,12 +936,13 @@ struct Media::Impl {
         const auto& state = *callback_state;
         const auto& audio_seek = audio == secondary_audio_player
             ? state.completed_secondary_seek_generation : state.completed_audio_seek_generation;
-        if (audio_seek.load() < state.seek_generation.load()) return;
+        if (audio && audio_seek.load() < state.seek_generation.load()) return;
         const CMTime position = video_player.currentTime;
         if (!CMTIME_IS_NUMERIC(position)) return;
         const double seconds = CMTimeGetSeconds(position);
         const double duration = current_audio_duration();
-        const bool with_audio = duration <= 0.0 || seconds < duration;
+        const bool together = needs_joint_start();
+        const bool with_audio = together && (duration <= 0.0 || seconds < duration);
         if (!attempt->preroll_started) {
             auto ready = [](AVPlayer* player) {
                 return player.status == AVPlayerStatusReadyToPlay &&
@@ -911,7 +955,7 @@ struct Media::Impl {
                 if (!finished) attempt->interrupted = true;
                 --attempt->pending;
             };
-            video_player.automaticallyWaitsToMinimizeStalling = NO;
+            if (together) video_player.automaticallyWaitsToMinimizeStalling = NO;
             [video_player prerollAtRate:1.0f completionHandler:complete];
             if (with_audio) {
                 audio.automaticallyWaitsToMinimizeStalling = NO;
@@ -920,7 +964,22 @@ struct Media::Impl {
             return;
         }
         const double video_end = current_video_duration();
-        if (video_item.playbackBufferEmpty && (video_end <= 0.0 || seconds < video_end)) return;
+        const bool ready = !video_item.playbackBufferEmpty || (video_end > 0.0 && seconds >= video_end);
+        if (refill.pending()) {
+            const double now = CACurrentMediaTime();
+            const double lead = together ? kJointStartLeadMs / 1000.0 : 0.0;
+            if (refill.wait(now, lead, ready, ready && video_complete(now))) return;
+        } else if (!ready) {
+            return;
+        }
+        if (!together) {
+            // Audio-master and muxed sources retain their normal clock.
+            joint_start.reset();
+            last_sync_time = std::chrono::steady_clock::now();
+            [video_player playImmediatelyAtRate:1.0f];
+            play_separate_audio();
+            return;
+        }
         const CMTime start = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()),
                                        CMTimeMake(kJointStartLeadMs, 1000));
         attempt->scheduled = start;
@@ -954,10 +1013,26 @@ struct Media::Impl {
     }
 
     void sync_players() {
-        if (!loaded || !wants_playing || !video_player || !has_separate_audio) return;
+        if (!loaded || !wants_playing || !video_player) return;
         if (is_master_seek_in_flight()) return;
 
         AVPlayer* active_audio = active_separate_audio_player();
+        if (joint_start) {
+            start_together(active_audio);
+            return;
+        }
+        const bool video_playing = video_player.timeControlStatus == AVPlayerTimeControlStatusPlaying;
+        if (video_is_remote && !video_paused_for_audio_buffering &&
+            !callback_state->video_drift_seek_in_flight.load() &&
+            callback_state->completed_video_seek_generation.load() >= callback_state->seek_generation.load()) {
+            const bool drained = !video_playing && refill.running() &&
+                video_item.status == AVPlayerItemStatusReadyToPlay && video_item.playbackBufferEmpty;
+            const double time = drained ? CACurrentMediaTime() : 0.0;
+            if (refill.observe(time, video_playing, drained, drained && video_complete(time))) {
+                prepare_joint_start();
+                return;
+            }
+        }
         if (!active_audio) return;
 
         const auto now = std::chrono::steady_clock::now();
@@ -967,11 +1042,7 @@ struct Media::Impl {
                 pause_separate_audio();
                 return;
             }
-            if (joint_start) {
-                start_together(active_audio);
-                return;
-            }
-            if (video_player.timeControlStatus != AVPlayerTimeControlStatusPlaying) {
+            if (!video_playing) {
                 prepare_joint_start();
                 return;
             }
@@ -1038,8 +1109,7 @@ struct Media::Impl {
                 return;
             }
             last_sync_time = now;
-            if (within_video
-                && video_player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+            if (within_video && video_playing) {
                 const double video_time = cmtime_to_seconds([video_player currentTime]);
                 if (std::fabs(audio_time - video_time) > kAudioMasterDriftThresholdSeconds) {
                     auto state = callback_state;
@@ -1304,6 +1374,7 @@ struct Media::Impl {
 
             if (video_prep.ok) {
                 video_is_remote = video_prep.is_remote;
+                cache_path = loopback_cache_path(video_prep.asset.URL);
                 video_duration = video_prep.duration_seconds;
                 preferred_transform = video_prep.preferred_transform;
                 needs_transform = transform_needs_correction(preferred_transform);
@@ -1351,6 +1422,7 @@ struct Media::Impl {
     void play() {
         @autoreleasepool {
             if (!loaded) return;
+            if (wants_playing && joint_start) return;
             wants_playing = true;
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
@@ -1379,6 +1451,7 @@ struct Media::Impl {
         @autoreleasepool {
             if (!loaded) return;
             wants_playing = false;
+            refill.pause();
             cancel_joint_start();
             video_paused_for_audio_buffering = false;
             if (video_player) [video_player pause];
@@ -1401,7 +1474,10 @@ struct Media::Impl {
                 callback_state->seek_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
             tap_state->reset_generation.fetch_add(1, std::memory_order_acq_rel);
             last_seek_target = seconds;
+            refill = {};
+            next_cache_check = 0;
             if (needs_joint_start()) prepare_joint_start();
+            else cancel_joint_start();
             video_paused_for_audio_buffering = false;
             last_sync_time = {};
 
@@ -1567,8 +1643,9 @@ struct Media::Impl {
 
     bool ended() const {
         if (!loaded || !callback_state) return false;
-        if (needs_joint_start() && (video_item.status == AVPlayerItemStatusFailed ||
-                                    active_separate_audio_item().status == AVPlayerItemStatusFailed)) {
+        if ((needs_joint_start() || joint_start) &&
+            (video_item.status == AVPlayerItemStatusFailed ||
+             active_separate_audio_item().status == AVPlayerItemStatusFailed)) {
             return true;
         }
         if (is_master_seek_in_flight()) return false;
