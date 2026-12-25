@@ -19,8 +19,9 @@ public:
     void post(std::function<void(JNIEnv*)> command);
     void sync(std::function<void(JNIEnv*)> command);
 
-    // Called on this loop only. An empty callback sleeps until a control command.
-    void animate(std::function<void(int64_t)> frame);
+    // Local surfaces follow Choreographer. An offscreen output can instead
+    // supply a monotonic deadline. An empty frame sleeps until a command.
+    void animate(std::function<void(int64_t)> frame, std::function<int64_t()> deadline = {});
 
 private:
     void run(JavaVM*);
@@ -30,6 +31,7 @@ private:
     std::deque<std::function<void(JNIEnv*)>> commands_;
     ALooper* looper_{};
     std::function<void(int64_t)> frame_;
+    std::function<int64_t()> deadline_;
     int64_t due_{};
     bool pending_{}, stop_{};
     std::thread thread_;

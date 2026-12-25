@@ -22,7 +22,8 @@ public:
     bool open(uint16_t port);
     ANativeWindow* surface() const { return window_; }
     uint16_t port() const { return failed ? 0 : http_.port(); }
-    bool due(int64_t vsyncNs) { return timing_.due(vsyncNs); }
+    int64_t nextDeadlineNs() const { return timing_.nextDeadlineNs(); }
+    bool due(int64_t nowNs) { return timing_.due(nowNs); }
     int64_t timestampNs() const { return timing_.timestampNs(); }
     bool submitAudio(Media* media);
     std::atomic<bool> failed{};

@@ -22,21 +22,25 @@ class CastTiming {
 public:
     explicit CastTiming(int fps) : fps_(fps) {}
 
-    bool due(int64_t vsyncNs) {
-        if (frame_ < 0) originNs_ = vsyncNs;
-        const auto next = (vsyncNs - originNs_ + 1'000'000) * fps_ / 1'000'000'000;
+    // Next encoder slot on the same monotonic timeline as PCM and PTS.
+    // The first frame is immediate; late wakes don't shift every later slot.
+    int64_t nextDeadlineNs() const {
+        return frame_ < 0 ? 0 : originNs_ + frameTimeNs(frame_ + 1);
+    }
+
+    bool due(int64_t nowNs) {
+        if (frame_ < 0) originNs_ = nowNs;
+        const auto next = (nowNs - originNs_ + 1'000'000) * fps_ / 1'000'000'000;
         if (next <= frame_) return false;
         // Skip late pictures but cover the missed PCM, up to 200 ms after sleep.
         debt_ = static_cast<int>(std::min<int64_t>(next - frame_, fps_ / 5));
         frame_ += debt_;
-        if (frame_ != next) originNs_ = vsyncNs - timestampNs();
+        if (frame_ != next) originNs_ = nowNs - timestampNs();
         return true;
     }
 
     int pcmFrames(int sampleRate) const { return debt_ * (sampleRate / fps_); }
-    int64_t timestampNs() const {
-        return frame_ / fps_ * 1'000'000'000 + frame_ % fps_ * 1'000'000'000 / fps_;
-    }
+    int64_t timestampNs() const { return frameTimeNs(frame_); }
     int64_t pts() const { return frame_ * (90'000 / fps_); }
 
     // MediaCodec returns the EGL timestamp in whole microseconds.
@@ -45,6 +49,10 @@ public:
     }
 
 private:
+    int64_t frameTimeNs(int64_t index) const {
+        return index / fps_ * 1'000'000'000 + index % fps_ * 1'000'000'000 / fps_;
+    }
+
     const int fps_;
     int64_t originNs_{}, frame_{-1};
     int debt_{};

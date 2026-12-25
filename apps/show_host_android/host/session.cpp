@@ -94,6 +94,7 @@ bool Session::startCast(uint16_t port) {
 
 void Session::restorePreview() {
     if (!cast_) return;
+    loop_.animate({}); // Drop the deadline callback before releasing Cast.
     transitionFrame_.reset();
     if (playback_.media) playback_.media->setCasting(false);
     attached_ = graphics_->bind(preview_) && preview_;
@@ -101,7 +102,7 @@ void Session::restorePreview() {
     cast_.reset();
     castPort = 0;
     if (playback_.media) schedule();
-    else { loop_.animate({}); clearFrame(); }
+    else clearFrame();
 }
 
 void Session::stopCast() {
@@ -205,7 +206,10 @@ bool Session::setIdle(std::string path) {
 }
 
 void Session::schedule() {
-    if (!closed_ && (cast_ || playback_.media)) loop_.animate([this](int64_t ns) { tick(ns); });
+    if (closed_) return;
+    const auto frame = [this](int64_t ns) { tick(ns); };
+    if (cast_) loop_.animate(frame, [this] { return cast_->nextDeadlineNs(); });
+    else if (playback_.media) loop_.animate(frame);
 }
 
 bool Session::drawCast(bool ready) {
@@ -223,20 +227,20 @@ bool Session::drawCast(bool ready) {
     return ready ? media->draw(*graphics_, playback_.offset, &layers) : drawIdle(&layers);
 }
 
-void Session::tick(int64_t vsyncNs) {
+void Session::tick(int64_t nowNs) {
     auto* media = playback_.media.get();
     if (closed_ || (!media && !cast_)) { loop_.animate({}); return; }
     if (cast_ && cast_->failed) { restorePreview(); return; }
-    if (cast_ && !cast_->due(vsyncNs)) return;
+    if (cast_ && !cast_->due(nowNs)) return;
     const bool ready = media && media->advance(*graphics_);
     if (cast_) {
         if (ready || !media || media->failed()) transitionFrame_.reset();
         // Keep emitting pictures, PCM and PCR while the next decoder primes.
         // Ordinary seek and startup retain their original short grace period.
         if (transitionFrame_ || ready || !media || media->failed() || lastImageNs_ < 0 ||
-                vsyncNs - lastImageNs_ >= 60000000) {
+                nowNs - lastImageNs_ >= 60000000) {
             if (!drawCast(ready) || !graphics_->present(cast_->timestampNs())) { restorePreview(); return; }
-            lastImageNs_ = ready || transitionFrame_ ? vsyncNs : -1;
+            lastImageNs_ = ready || transitionFrame_ ? nowNs : -1;
         }
         if (ready) media->presented();
         if (!cast_->submitAudio(ready ? media : nullptr)) { restorePreview(); return; }

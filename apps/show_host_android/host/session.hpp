@@ -39,7 +39,7 @@ public:
 private:
     bool init(JNIEnv*);
     void schedule();
-    void tick(int64_t vsyncNs);
+    void tick(int64_t nowNs);
     void update();
     void clearFrame();
     void restorePreview();

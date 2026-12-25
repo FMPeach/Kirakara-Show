@@ -32,6 +32,29 @@ void cadence(int fps, int refresh) {
     expect(submitted == fps * 60 && samples == 48'000 * 60, "wrong presentation rate");
 }
 
+void offscreenCadence(int fps) {
+    constexpr int64_t origin = 40'000'000'000'000;
+    CastTiming clock(fps);
+    int64_t now = origin, samples = 0;
+    expect(clock.nextDeadlineNs() == 0, "Cast waited for a display callback at startup");
+    // No display events: rendering takes variable time and the looper rounds
+    // up to milliseconds. Control wakeups must not move the next deadline.
+    for (int i = 0; i < 600 * fps; ++i) {
+        const auto deadline = clock.nextDeadlineNs();
+        if (i) {
+            expect(deadline == origin + int64_t(i) * 1'000'000'000 / fps, "deadline drift");
+            now += (deadline - now + 999'999) / 1'000'000 * 1'000'000;
+        }
+        expect(now >= deadline && clock.due(now), "missed offscreen deadline");
+        expect(clock.pts() == i * (90'000 / fps) && clock.pts() * 48'000 == samples * 90'000,
+               "offscreen A/V drift");
+        samples += clock.pcmFrames(48'000);
+        now += (i % 13 + 1) * 1'000'000;
+        expect(clock.nextDeadlineNs() > now && !clock.due(now), "early wake duplicated a frame");
+    }
+    expect(samples == 600 * 48'000, "offscreen PCM count changed");
+}
+
 void stalls(int fps) {
     CastTiming clock(fps);
     expect(clock.due(0) && clock.pts() == 0, "missing first frame");
@@ -40,6 +63,8 @@ void stalls(int fps) {
     expect(!clock.due(99'000'000), "old vsync repeated a frame");
     expect(clock.due(10'100'000'000) && clock.pts() == 27'000 &&
            clock.pcmFrames(48'000) == 9600, "resume debt not capped at 200 ms");
+    expect(clock.nextDeadlineNs() == 10'100'000'000 + 1'000'000'000 / fps,
+           "sleep caused a catch-up burst");
     expect(clock.due(10'100'000'000 + 1'000'000'000 / fps) &&
            clock.pts() == 27'000 + 90'000 / fps &&
            clock.pcmFrames(48'000) == 48'000 / fps, "failed to re-anchor on resume");
@@ -58,6 +83,7 @@ int main() {
     }
     for (int fps : {60, 30}) {
         for (int hz : {60, 90, 120}) cadence(fps, hz);
+        offscreenCadence(fps);
         stalls(fps);
     }
 }
