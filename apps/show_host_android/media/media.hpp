@@ -5,8 +5,10 @@
 #include "../audio/audio.hpp"
 #include "../stage/graphics.hpp"
 #include "../stage/stage.hpp"
+#include "cast_decode_health.hpp"
 #include "video.hpp"
 #include <chrono>
+#include <future>
 #include <memory>
 
 namespace kirakara::show::android {
@@ -27,7 +29,7 @@ struct Prepared {
 // Owned exclusively by the render loop. Shared Playback owns user commands and generations.
 class Media {
 public:
-    bool start(Prepared& source, Graphics& output);
+    bool start(Prepared& source, Graphics& output, bool casting);
     void play() { if (!playing_) loading_ = Clock::now(); playing_ = true; }
     void pause();
     void seek(double seconds);
@@ -58,6 +60,9 @@ private:
     bool playing_{}, ready_{}, started_{}, ended_{}, failed_{}, videoMaster_{};
     host::NetworkRefill refill_;
     Clock::time_point anchor_{}, loading_{}, nextCacheCheck_{};
+    CastDecodeHealth decodeHealth_;
+    // Destroyed before video_: a song change joins any outstanding handoff.
+    std::future<bool> restart_;
 };
 
 } // namespace kirakara::show::android

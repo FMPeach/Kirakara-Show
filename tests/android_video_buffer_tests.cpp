@@ -1,4 +1,5 @@
 #include "../apps/show_host_android/media/video_buffer.hpp"
+#include "../apps/show_host_android/media/cast_decode_health.hpp"
 
 #include "../apps/show_host/stage/native_stage_program_clock.h"
 #include "../apps/show_host/cast/cast_program_clock.h"
@@ -165,11 +166,92 @@ void timedRefill() {
     tick(31.2, 200'000, true, false);
     tick(32.2, 200'000, false, true);       // no repeat penalty after seek
 }
+void castDecodePressure() {
+    VideoBuffer shallow;
+    shallow.append(0, 16'667);
+    shallow.outputLimited = true;
+    expect(!shallow.decide(100'000, 0, VideoPhase::playing, true).wait,
+           "transient late frame stopped a shallow codec");
+    const auto late = shallow.decide(136'667, 0, VideoPhase::playing, true);
+    expect(late.wait && !late.acceptPosition, "shallow Cast ran ahead of the decoder");
+    expect(!shallow.decide(136'667, 0, VideoPhase::playing, false).wait,
+           "decoder pressure changed local playback");
+    expect(!shallow.decide(136'667, 16'667, VideoPhase::playing, true).wait,
+           "video tail stopped a longer audio track");
+    VideoBuffer probe;
+    probe.append(0, 16'667);
+    expect(!probe.decide(75'000, 0, VideoPhase::playing, true, true).wait &&
+            probe.decide(136'667, 0, VideoPhase::playing, true, true).wait,
+           "full-rate probe did not bound lateness");
+    expect(probe.decide(0, 0, VideoPhase::priming, true, true).wait,
+           "probe bypassed normal refill");
+    probe.waitingForBytes = true;
+    expect(probe.decide(75'000, 0, VideoPhase::playing, true, true).wait,
+           "probe masked real byte starvation");
+
+    auto unhealthy = [](int speed, int stalls, int64_t duration, bool starved, bool suspended) {
+        CastDecodeHealth health;
+        for (int i = 0; i <= 250; ++i) {
+            const int64_t now = i * 20'000LL;
+            const auto pos = 3'000'000 + now * speed / 100;
+            VideoBuffer buffer;
+            buffer.append(pos, 16'667);
+            buffer.waitingForBytes = starved;
+            if (health.observe(now + (suspended && i > 100 ? 300'000 : 0),
+                               pos, duration, buffer, i % 50 == 0 && i / 50 < stalls))
+                return true;
+        }
+        return false;
+    };
+    expect(unhealthy(75, 6, 60'000'000, false, false), "missed repeated slow decode");
+    expect(!unhealthy(100, 6, 60'000'000, false, false), "healthy decoder restarted");
+    expect(!unhealthy(60, 1, 60'000'000, false, false), "one stall triggered restart");
+    expect(!unhealthy(60, 6, 60'000'000, true, false), "network stall triggered restart");
+    expect(!unhealthy(60, 6, 60'000'000, false, true), "suspension counted as codec pressure");
+    expect(!unhealthy(60, 6, 8'000'000, false, false), "restarted during transition to next song");
+}
+
+void castDecodeRecovery() {
+    const uint8_t pictures[]{0,0,0,1,0x01,0xa0,0,0,3,1,0,0,1,0x67};
+    expect(disposableAvc(pictures, 10), "non-reference slice rejected");
+    expect(!disposableAvc(pictures, 5) && !disposableAvc(pictures, sizeof pictures),
+           "truncated/multi-NAL sample discarded");
+    for (uint8_t code : {0x21, 0x41, 0x65, 0x67, 0x06}) {
+        const uint8_t sample[]{0,0,0,1,code,0xa0};
+        expect(!disposableAvc(sample, sizeof sample), "discarded reference/metadata");
+    }
+    CastDecodeHealth health;
+    VideoBuffer wedged;
+    wedged.append(2'000'000, 16'667);
+    for (int i = 1; i <= 101; ++i) {
+        expect(health.observe(i * 20'000LL, 2'000'000, 60'000'000, wedged, false, true) == (i == 101),
+               "stuck decoder recovery deadline");
+    }
+    health.beginRecovery();
+    auto tick = [&](int i, bool dry) {
+        const auto now = i * 20'000LL;
+        VideoBuffer window;
+        window.append(now + 2'000'000, dry ? 16'667 : 120'000);
+        return health.observe(now, now + 2'000'000, 100'000'000, window, dry);
+    };
+    for (int i = 1; i <= 1000; ++i)
+        expect(!tick(i, i % 25 == 0), "rebuild loop during continuous load");
+    expect(health.reduce(22'999'999) && !health.reduce(23'000'000), "full rate never retried");
+    for (int i = 1001; i <= 1850; ++i) tick(i, false);
+    tick(1851, true);
+    expect(!health.reduce(37'020'000), "one late frame reactivated reduction after recovery");
+    health.beginRecovery();
+    tick(1852, true);
+    health = {};
+    expect(!health.reduce(37'050'000), "reduction survived discontinuity");
+}
 } // namespace
 
 int main() {
     compareWindowsClocks();
     timedRefill();
+    castDecodePressure();
+    castDecodeRecovery();
 
     VideoBuffer window;
     expect(!window.covers(0, window.endUs), "empty queue covered zero");

@@ -1,4 +1,5 @@
 #include "media.hpp"
+#include <android/log.h>
 #include <fstream>
 
 namespace kirakara::show::android {
@@ -42,22 +43,26 @@ void Prepared::primeAudio() {
     audio = std::make_unique<Audio>(std::move(tracks), initial, end, videoMaster);
 }
 
-bool Media::start(Prepared& source, Graphics& output) {
+bool Media::start(Prepared& source, Graphics& output, bool casting) {
     stage_ = std::move(source.stage);
     if (source.video) {
         video_ = std::make_unique<Video>();
         output.sample(); // discard a pending buffer from the previous decoder
         output.timestamp = -1;
-        if (!video_->start(std::move(source.video), output.decoderTarget())) return false;
+        if (!video_->start(std::move(source.video), output.decoderTarget(), casting)) return false;
     }
     videoMaster_ = source.videoMaster;
     duration_ = source.durationUs * .000001;
     audio_ = std::move(source.audio);
+    casting_ = casting;
+    if (casting_ && audio_) audio_->setCasting(true);
     loading_ = Clock::now();
     return true;
 }
 
 void Media::pause() {
+    decodeHealth_ = {};
+    if (video_ && !restart_.valid()) video_->reduceInput(false);
     refill_.cancel();
     loading_ = Clock::now();
     if (audio_) audio_->running(false);
@@ -69,6 +74,11 @@ void Media::pause() {
 
 void Media::setCasting(bool active) {
     if (casting_ == active) return;
+    decodeHealth_ = {};
+    if (video_ && !restart_.valid()) {
+        video_->reduceInput(false);
+        if (active) video_->requestCastRate();
+    }
     refill_ = {};
     casting_ = active;
     if (audio_) {
@@ -81,6 +91,10 @@ void Media::setCasting(bool active) {
 }
 
 void Media::seek(double seconds) {
+    if (restart_.valid()) restart_.wait();
+    restart_ = {};
+    decodeHealth_ = {};
+    if (video_) video_->reduceInput(false);
     refill_ = {};
     if (audio_) {
         audio_->running(false);
@@ -95,6 +109,16 @@ void Media::seek(double seconds) {
 
 bool Media::advance(Graphics& output) {
     const auto now = Clock::now();
+    if (restart_.valid()) {
+        // Keep rendering the last latched texture with live HUD and silent
+        // transport audio. Only the worker may touch the decoder until get().
+        if (restart_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return ready_;
+        failed_ = !restart_.get();
+        __android_log_print(failed_ ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "KirakaraCast",
+            "Video decoder restart %s at %.3fs", failed_ ? "failed" : "completed", position_);
+        waiting_ = true;
+        loading_ = now;
+    }
     const auto clock = audio_ ? audio_->clock() : AudioClock{};
     if (failed_ || clock.failed) {
         failed_ = true;
@@ -114,9 +138,14 @@ bool Media::advance(Graphics& output) {
     if (video_) {
         // A frame notification can straddle a flush. Only acknowledge the
         // texture submitted by this decoder before selecting another picture.
-        const bool pending = !ready_ && video_->displayedUs >= 0 &&
-            output.timestamp >= 0 && output.timestamp != video_->displayedUs * 1000;
-        if (output.sample(pending) && video_->displayedUs >= 0 &&
+        // Cast can outlive the Android UI looper's frame notification. Try
+        // the submitted buffer on our next existing tick, without polling
+        // when the texture is already current.
+        const bool pending = video_->displayedUs >= 0 &&
+            (casting_ || (!ready_ && output.timestamp >= 0)) &&
+            output.timestamp != video_->displayedUs * 1000;
+        const bool frozen = casting_ && !playing_ && ready_;
+        if (!frozen && video_->displayedUs >= 0 && output.sample(pending) &&
                 output.timestamp == video_->displayedUs * 1000)
             ready_ = true;
 
@@ -133,13 +162,14 @@ bool Media::advance(Graphics& output) {
                 nextCacheCheck_ = now + std::chrono::milliseconds(100);
             }
             const auto decision = buffer.playback(nextUs, video_->durationUs, phase, casting_,
-                refill_, std::chrono::duration<double>(now.time_since_epoch()).count(), complete);
+                refill_, std::chrono::duration<double>(now.time_since_epoch()).count(), complete,
+                decodeHealth_.probing() && video_->hasReduced());
             waiting_ = decision.wait;
             if (!decision.acceptPosition) candidate = position_;
         }
         const auto previous = video_->displayedUs;
         if (ready_ || previous < 0)
-            video_->present(std::llround(candidate * 1'000'000), !ready_);
+            video_->present(std::llround(candidate * 1'000'000), previous < 0, frozen);
         if (video_->failed || (video_->ended && video_->displayedUs < 0)) failed_ = true;
         if (waiting_ && started_ && !ended_) {
             // AAudio has already presented the last callback. Keep its cursor
@@ -151,6 +181,30 @@ bool Media::advance(Graphics& output) {
         if (videoMaster_ && duration_ <= 0 && video_->ended && ready_)
             ended_ = candidate >= video_->displayedUs * .000001;
         if (buffer.waitingForBytes || previous != video_->displayedUs) loading_ = now;
+        if (casting_ && playing_ && ready_ && !ended_ && !failed_) {
+            const auto nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                now.time_since_epoch()).count();
+            const bool restart = decodeHealth_.observe(nowUs, nextUs, video_->durationUs,
+                buffer, phase == VideoPhase::playing && waiting_,
+                phase == VideoPhase::priming && waiting_);
+            video_->reduceInput(decodeHealth_.reduce(nowUs));
+            if (restart && video_->canRestart()) {
+                // Already at an underflow: the audio cursor is stopped. Use
+                // that exact position, not a seek of the whole program.
+                __android_log_print(ANDROID_LOG_WARN, "KirakaraCast",
+                    "Video decoder %s at %.3fs, queue=%d limited=%d",
+                    phase == VideoPhase::playing ? "slow" : "stalled",
+                    candidate, buffer.frames, int(buffer.outputLimited));
+                decodeHealth_.beginRecovery();
+                try {
+                    restart_ = std::async(std::launch::async, &Video::restartAt, video_.get(),
+                        output.decoderTarget(), std::llround(candidate * 1'000'000));
+                } catch (const std::system_error&) {
+                    // No worker slot: keep the original decoder.
+                    __android_log_print(ANDROID_LOG_WARN, "KirakaraCast", "Restart worker unavailable");
+                }
+            }
+        }
     } else {
         ready_ = true;
     }
@@ -177,7 +231,8 @@ bool Media::draw(Graphics& output, double offset, const host::HudLayers* hud) {
 }
 
 void Media::presented() {
-    if (!playing_ || started_ || !ready_ || ended_ || waiting() || (audio_ && !audio_->clock().ready)) return;
+    if (!playing_ || started_ || !ready_ || ended_ || waiting() || restart_.valid() ||
+            (audio_ && !audio_->clock().ready)) return;
     if (audio_) audio_->running(true);
     anchor_ = Clock::now();
     resumeAt_ = position_;

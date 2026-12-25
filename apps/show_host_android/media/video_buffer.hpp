@@ -40,21 +40,31 @@ struct VideoBuffer {
         return frames && startUs <= positionUs + toleranceUs && untilUs + toleranceUs >= positionUs;
     }
 
-    VideoDecision decide(int64_t positionUs, int64_t durationUs, VideoPhase phase, bool cast) const {
+    VideoDecision decide(int64_t positionUs, int64_t durationUs, VideoPhase phase, bool cast,
+                         bool probing = false) const {
         const bool refill = phase == VideoPhase::priming;
-        if (cast && !outputLimited) {
+        // A full-rate probe needs time to drain the inputs already in the
+        // codec. Allow the same bounded lateness as a shallow output pool.
+        const bool grace = probing && phase == VideoPhase::playing && !waitingForBytes &&
+            frames && continuousUs == endUs;
+        if (cast && !outputLimited && !grace) {
             const bool wait = castWait(positionUs, durationUs, refill);
             // At low water the last audible cursor may still be covered.
             return {wait, !wait || covers(positionUs, continuousUs)};
         }
+        // A shallow codec can play without 120 ms of lookahead. It cannot
+        // let the song run arbitrarily far past its newest decoded picture.
+        if (cast && phase == VideoPhase::playing && !tail(endUs, durationUs)
+                && positionUs - endUs >= castHighUs)
+            return {true, false};
         const bool wait = stageWait(positionUs, durationUs, phase == VideoPhase::playing, refill);
         return {wait, !wait};
     }
 
     VideoDecision playback(int64_t positionUs, int64_t durationUs, VideoPhase phase,
                            bool cast, host::NetworkRefill& refill, double now,
-                           bool cacheComplete) const {
-        auto decision = decide(positionUs, durationUs, phase, cast);
+                           bool cacheComplete, bool probing = false) const {
+        auto decision = decide(positionUs, durationUs, phase, cast, probing);
         if (phase == VideoPhase::playing) {
             if (decision.wait) refill.begin(now, waitingForBytes);
         } else {

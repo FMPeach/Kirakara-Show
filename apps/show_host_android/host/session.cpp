@@ -148,15 +148,14 @@ bool Session::load(host::Program source, bool seamless) {
         playback_.stop(); // only one hardware decoder may target the external texture
         playback_.generation = request;
         tracks_ = prepared->available;
-        if (!next->start(*prepared, *graphics_) || closed_ || request != requested_) {
+        if (!next->start(*prepared, *graphics_, !!cast_) || closed_ || request != requested_) {
             transitionFrame_.reset();
             failed = true;
             tracks_ = 0;
             update();
             return;
         }
-        if (cast_) next->setCasting(true);
-        else if (!seamless && attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
+        if (!cast_ && !seamless && attached_ && graphics_->begin(0, 0, 0)) graphics_->present();
         playback_.replace(std::move(next));
         failed = false;
         update();
