@@ -20,6 +20,8 @@ inline constexpr CastProfile castProfiles[]{
 // changes, silence and idle pictures. Both rates divide 48 kHz and 90 kHz.
 class CastTiming {
 public:
+    static constexpr int maxCatchUpMs = 200;
+
     explicit CastTiming(int fps) : fps_(fps) {}
 
     // Next encoder slot on the same monotonic timeline as PCM and PTS.
@@ -33,7 +35,7 @@ public:
         const auto next = (nowNs - originNs_ + 1'000'000) * fps_ / 1'000'000'000;
         if (next <= frame_) return false;
         // Skip late pictures but cover the missed PCM, up to 200 ms after sleep.
-        debt_ = static_cast<int>(std::min<int64_t>(next - frame_, fps_ / 5));
+        debt_ = static_cast<int>(std::min<int64_t>(next - frame_, fps_ * maxCatchUpMs / 1000));
         frame_ += debt_;
         if (frame_ != next) originNs_ = nowNs - timestampNs();
         return true;

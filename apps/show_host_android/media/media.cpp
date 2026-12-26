@@ -39,7 +39,7 @@ void Prepared::primeAudio() {
     durationUs = videoMaster ? video->durationUs : tracks[initial]->durationUs;
     if (!available) return;
     const auto end = durationUs > 0 ? std::llround(durationUs * .000001 * sampleRate) : INT64_MAX;
-    // Worker fills at most 120 ms. No device is opened until presented().
+    // Preload uses the local 120 ms target until this song takes over Cast.
     audio = std::make_unique<Audio>(std::move(tracks), initial, end, videoMaster);
 }
 

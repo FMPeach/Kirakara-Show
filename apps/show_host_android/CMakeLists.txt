@@ -39,7 +39,7 @@ add_library(android_media STATIC
     audio/audio.cpp)
 target_compile_features(android_media PUBLIC cxx_std_20)
 target_include_directories(android_media SYSTEM PRIVATE "${show_root}/third_party")
-target_link_libraries(android_media PUBLIC mediandk aaudio)
+target_link_libraries(android_media PUBLIC mediandk aaudio log)
 option(KIRAKARA_SILENT_TEST "Force silence at the device callback for tests" OFF)
 add_library(kirakara_host SHARED
     host/bridge.cpp

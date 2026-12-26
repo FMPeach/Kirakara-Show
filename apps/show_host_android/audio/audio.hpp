@@ -40,10 +40,9 @@ private:
     bool fill();
     void worker();
 
-    // One producer, one device consumer. The callback never calls the decoder or waits.
-    static constexpr int capacity = 12 * blockFrames;
-    std::array<Stereo, capacity> ring_;
-    std::atomic<int64_t> read_{}, written_{}, lastDeviceFrame_{};
+    PcmRing ring_;
+    CastPcmStats castPcm_;
+    std::atomic<int64_t> lastDeviceFrame_{};
     int64_t deviceFrame_{};
     std::atomic<unsigned> underruns_{};
     std::atomic<bool> drained_{}, disconnected_{}, running_{}, closing_{};

@@ -1,6 +1,8 @@
 #include "audio.hpp"
+#include <android/log.h>
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
 #include <ctime>
 
 namespace kirakara::show::android {
@@ -15,6 +17,11 @@ Audio::~Audio() {
     closing_ = true;
     wake_.notify_one();
     thread_.join();
+    if (castPcm_.requested > castPcm_.received) {
+        __android_log_print(ANDROID_LOG_WARN, "KirakaraCast",
+            "PCM underrun (song): requested=%" PRId64 " received=%" PRId64 " missing=%" PRId64,
+            castPcm_.requested, castPcm_.received, castPcm_.requested - castPcm_.received);
+    }
 }
 
 AudioClock Audio::clock() const {
@@ -34,16 +41,13 @@ void Audio::setCasting(bool active) {
 // the single consumer token only after the AAudio callback has retired.
 void Audio::pullCast(Stereo* out, int n) {
     if (!wantCast_ || !cast_ || !running_ || applied_ != requested_ || !primed_) return;
-    const auto begin = read_.load(std::memory_order_relaxed);
-    const auto count = std::min<int64_t>(n, written_.load(std::memory_order_acquire) - begin);
     const float gain = volume_ * .01f;
-    for (int i = 0; i < count; ++i) {
-        const auto sample = ring_[(begin + i) % capacity];
-        out[i] = {sample.left * gain, sample.right * gain};
-    }
-    position_ = origin_ + begin + count;
-    read_.store(begin + count, std::memory_order_release);
-    if (drained_ && begin + count == written_) ended_ = true;
+    const auto count = ring_.copy(out, n, gain);
+    position_ = origin_ + ring_.consumed() + count;
+    ring_.consume(count);
+    const bool atEnd = drained_ && ring_.consumed() == ring_.produced();
+    if (atEnd) ended_ = true;
+    castPcm_.record(n, count, gain == 0, atEnd || position_ >= limit_);
     wake_.notify_one();
 }
 
@@ -62,14 +66,8 @@ bool Audio::track(int index) {
 aaudio_data_callback_result_t Audio::callback(AAudioStream*, void* ctx, void* buffer, int32_t frames) {
     auto& a = *static_cast<Audio*>(ctx);
     auto* out = static_cast<Stereo*>(buffer);
-    const int64_t begin = a.read_.load(std::memory_order_relaxed);
-    const auto count = std::min<int64_t>(frames, a.written_.load(std::memory_order_acquire) - begin);
     const float gain = a.volume_.load(std::memory_order_relaxed) * .01f;
-    for (int i = 0; i < count; ++i) {
-        const auto s = a.ring_[(begin + i) % capacity];
-        out[i] = {s.left * gain, s.right * gain};
-    }
-    std::fill(out + count, out + frames, Stereo{});
+    const int count = a.ring_.copy(out, frames, gain);
 #ifdef KIRAKARA_SILENT_TEST
     // Hardware scheduling remains real even when the user changes App volume during tests.
     std::fill_n(out, frames, Stereo{});
@@ -77,7 +75,7 @@ aaudio_data_callback_result_t Audio::callback(AAudioStream*, void* ctx, void* bu
     if (count < frames && !a.drained_.load(std::memory_order_relaxed)) ++a.underruns_;
     if (count > 0) a.lastDeviceFrame_.store(a.deviceFrame_ + count, std::memory_order_relaxed);
     a.deviceFrame_ += frames;
-    a.read_.store(begin + count, std::memory_order_release);
+    a.ring_.consume(count);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -114,12 +112,13 @@ void Audio::closeDevice() {
 void Audio::reset(int64_t origin) {
     origin_ = origin;
     position_ = origin;
-    read_ = written_ = deviceFrame_ = lastDeviceFrame_ = 0;
+    ring_.reset();
+    deviceFrame_ = lastDeviceFrame_ = 0;
     primed_ = ended_ = drained_ = disconnected_ = measured_ = false;
 }
 
 void Audio::measure() {
-    const auto consumed = read_.load(std::memory_order_acquire);
+    const auto consumed = ring_.consumed();
     int64_t device{}, timestamp{};
     if (AAudioStream_getTimestamp(stream_, CLOCK_MONOTONIC, &device, &timestamp) == AAUDIO_OK) {
         timespec now{};
@@ -137,27 +136,24 @@ void Audio::measure() {
     // Underrun silence occupies device frames, never a position in the program.
     const int64_t queued = std::max<int64_t>(0, lastDeviceFrame_ - device);
     position_ = std::max(position_.load(), origin_ + consumed - queued);
-    if (drained_ && position_ >= origin_ + written_) ended_ = true;
+    if (drained_ && position_ >= origin_ + ring_.produced()) ended_ = true;
 }
 
 bool Audio::fill() {
-    const auto written = written_.load(std::memory_order_relaxed);
+    const auto written = ring_.produced();
     const auto remaining = limit_ - origin_ - written;
     const int n = static_cast<int>(std::clamp<int64_t>(remaining, 0, blockFrames));
     if (n) {
-        // All intermediate writes are block-aligned; only the final write may be shorter.
-        auto* destination = ring_.data() + written % capacity;
-        if (!mixer_.read(destination, n, origin_ + written, selected_, key_)) return false;
+        if (!mixer_.read(ring_.writeBlock(), n, origin_ + written, selected_, key_)) return false;
         if (!videoMaster_ && mixer_.audioEnd() >= 0)
             limit_ = std::min(limit_.load(), mixer_.audioEnd());
-        written_.store(written + std::clamp<int64_t>(limit_ - origin_ - written, 0, n),
-            std::memory_order_release);
+        ring_.publish(static_cast<int>(std::clamp<int64_t>(limit_ - origin_ - written, 0, n)));
     }
-    if (origin_ + written_ >= limit_) {
+    if (origin_ + ring_.produced() >= limit_) {
         drained_ = true;
-        if (!written_) ended_ = true;
+        if (!ring_.produced()) ended_ = true;
     }
-    if (written_ >= 6 * blockFrames || drained_) primed_ = true;
+    if (ring_.primed() || drained_) primed_ = true;
     return true;
 }
 
@@ -178,7 +174,7 @@ void Audio::worker() {
         if (started && (!running_ || ended_)) {
             // Some routes discard hundreds of ms of submitted audio on pause.
             // Resume those from the last presentation point, not the write head.
-            if (!ended_ && origin_ + read_ - position_ > sampleRate / 10) {
+            if (!ended_ && origin_ + ring_.consumed() - position_ > sampleRate / 10) {
                 closeDevice();
                 reset(position_);
             } else if (AAudioStream_requestPause(stream_) != AAUDIO_OK) {
@@ -196,14 +192,14 @@ void Audio::worker() {
             started = true;
             startedAt_ = std::chrono::steady_clock::now();
         }
-        if (!drained_ && written_ - read_ <= capacity - blockFrames) {
+        if (!drained_ && ring_.canFill(streaming)) {
             if (!fill()) { failed_ = true; break; }
             continue;
         }
         std::unique_lock lock(mutex_);
         wake_.wait_for(lock, started ? 5ms : streaming ? 30ms : 100ms, [&] {
             return closing_ || requested_ != epoch || disconnected_ ||
-                (!drained_ && written_ - read_ <= capacity - blockFrames) ||
+                (!drained_ && ring_.canFill(streaming)) ||
                 (!streaming && started != (running_ && !ended_));
         });
     }

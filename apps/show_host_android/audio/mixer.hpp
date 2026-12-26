@@ -1,17 +1,11 @@
 #pragma once
 
 #include "../media/source.hpp"
+#include "pcm_ring.hpp"
 #include <array>
 #include <memory>
 
 namespace kirakara::show::android {
-
-constexpr int sampleRate = 48000;
-constexpr int blockFrames = 480;
-
-struct Stereo {
-    float left, right;
-};
 
 using AudioSources = std::array<std::unique_ptr<Source>, 2>;
 
