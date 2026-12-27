@@ -1,4 +1,5 @@
 #include "d3d11_cast_capabilities.h"
+#include "cast_journal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -137,6 +138,10 @@ HRESULT adapter_description(
         report.adapter_luid = luid_value(description.AdapterLuid);
         report.vendor_id = description.VendorId;
         report.device_id = description.DeviceId;
+        cast_diag::name("worker", "gpu", description.Description);
+        char ids[32];
+        std::snprintf(ids, sizeof ids, "%04X:%04X", description.VendorId, description.DeviceId);
+        cast_diag::event("worker", "ids", "info", ids);
         report.feature_level = static_cast<std::uint32_t>(
             device->GetFeatureLevel());
     }

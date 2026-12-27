@@ -13,6 +13,7 @@
 #include "mf_aac_encoder.h"
 #include "mf_d3d11_h264_encoder.h"
 #include "native_cast_backend.h"
+#include "cast_journal.h"
 #include "../audio/audio_cursor_projection.h"
 #include "../audio/audio_player.h"
 #include "../media/mf_d3d11_video_decoder.h"
@@ -79,6 +80,7 @@ struct CastProgramBindings {
 // sole per-frame producer and the sole owner of Cast COM/MF/D3D/MFT runtime
 // calls; no Native Stage resource is owned here.
 struct CastSession {
+    cast_diag::Journal journal;
     CastProgramBindings program;
     // A frame atomically acquires one immutable publication and keeps it alive
     // until submission finishes. Host loads can therefore publish the next

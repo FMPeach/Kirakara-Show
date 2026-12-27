@@ -41,6 +41,7 @@ void rollback_cast_start(
         ShowHost& host,
         double restore_position,
         bool restore_playing) {
+    cast_diag::event("host", "rollback");
     static_cast<void>(stop_cast_pipeline(host.cast));
     host.output_transition.cast_video_source_active.store(
         false, std::memory_order_release);
@@ -63,6 +64,7 @@ void rollback_cast_start(
         }
     }
     apply_stage_layout(host);
+    cast_diag::event("host", "rollback", "ok");
 }
 
 }  // namespace
@@ -73,8 +75,11 @@ bool handle_start_cast_stream(ShowHost& host, std::uint16_t port) {
         host.playback.state.load() == SHOW_STATE_PLAYING;
     if (!host.output_transition.stage_output_lease.try_acquire(
             StageOutputMode::ts_stream)) {
+        cast_diag::event("host", "lease", "fail");
         return false;
     }
+    host.cast.journal.window = host.window;
+    ++host.cast.journal.serial;
 
     // Cast and native display profiles are mutually exclusive. Release every
     // retained native lease before rebuilding the common frame pool.
@@ -135,6 +140,7 @@ void handle_stop_cast_stream(ShowHost& host) {
     // the idempotent contract: without the TS lease there is no Cast clock to
     // restore, and touching it would rewind normal playback to zero.
     if (!has_ts_stage_output(host)) return;
+    ++host.cast.journal.serial;
 
     const auto restore_state = host.playback.state.load();
     bool restore_native_program_clock =

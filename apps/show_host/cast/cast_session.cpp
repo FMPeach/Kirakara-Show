@@ -469,8 +469,11 @@ void shutdown_cast_renderers(CastSession& cast) {
 void cast_load_keepalive_main(
         CastSession& cast,
         kirakara::show::win32::StageCanvas) {
+    cast_diag::Scope trace(&cast.journal);
+    cast_diag::event("worker", "init");
     const auto com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const auto mf_result = MFStartup(MF_VERSION);
+    cast_diag::result("worker", "init", FAILED(com_result) ? com_result : mf_result);
     cast.worker_startup_failed.store(
         FAILED(com_result) || FAILED(mf_result), std::memory_order_release);
     SetEvent(cast.worker_ready_event);
@@ -483,6 +486,7 @@ void cast_load_keepalive_main(
     static_cast<void>(SetThreadPriority(
         GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL));
 
+    try {
     std::vector<std::int16_t> silence;
     auto next_frame_due = std::chrono::steady_clock::now();
 
@@ -641,10 +645,21 @@ void cast_load_keepalive_main(
         cast.next_frame_due = next_frame_due;
     }
 
+    } catch (...) {
+        cast_diag::event("worker", "loop", "exception");
+        {
+            std::lock_guard lock(cast.worker_queue_mutex);
+            cast.worker_accept_commands = false;
+            cast.worker_commands.clear();
+        }
+        cast_diag::notifyFailure();
+    }
     // Every MF/MFT/D3D object used by Cast is stopped while COM and Media
     // Foundation are still active on the thread that created and drove it.
-    shutdown_cast_pipeline_resources(cast);
-    shutdown_cast_renderers(cast);
+    try { shutdown_cast_pipeline_resources(cast); }
+    catch (...) { cast_diag::event("worker", "stop", "exception"); }
+    try { shutdown_cast_renderers(cast); }
+    catch (...) { cast_diag::event("worker", "stop", "exception"); }
     if (previous_priority != THREAD_PRIORITY_ERROR_RETURN) {
         static_cast<void>(SetThreadPriority(GetCurrentThread(), previous_priority));
     }
@@ -681,11 +696,12 @@ bool invoke_cast_worker(
     auto result = completion->get_future();
     if (!enqueue_cast_worker(
             cast,
-            [operation = std::move(operation), completion]() mutable {
+            [operation = std::move(operation), completion = std::move(completion)]() mutable {
                 try {
                     completion->set_value(operation());
                 } catch (...) {
-                    completion->set_exception(std::current_exception());
+                    cast_diag::event("worker", "command", "exception");
+                    completion->set_value(false);
                 }
             })) {
         return false;
@@ -748,7 +764,21 @@ bool start_cast_load_keepalive(
     cast.worker_startup_failed.store(false, std::memory_order_relaxed);
     try {
         cast.worker = std::thread(
-            [&cast, canvas] { cast_load_keepalive_main(cast, canvas); });
+            [&cast, canvas] {
+                try { cast_load_keepalive_main(cast, canvas); }
+                catch (...) {
+                    cast_diag::Scope trace(&cast.journal);
+                    cast_diag::event("worker", "loop", "exception");
+                    cast.worker_startup_failed = true;
+                    SetEvent(cast.worker_ready_event);
+                    {
+                        std::lock_guard lock(cast.worker_queue_mutex);
+                        cast.worker_accept_commands = false;
+                        cast.worker_commands.clear();
+                    }
+                    cast_diag::notifyFailure();
+                }
+            });
     } catch (...) {
         cast.worker_stop = true;
         CloseHandle(cast.worker_timer);
@@ -1019,8 +1049,27 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
         D3D11CastCapabilityReport capability_report;
 
         for (const auto& profile : profiles) {
-        if (!host.cast.stage_renderer.configure(profile.canvas)) continue;
+        ++cast.journal.serial;
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+        if (cast_diag::inject("software") &&
+                profile.encoder_preference != MfH264EncoderPreference::software_only) continue;
+        if (cast_diag::inject("readback") &&
+                profile.encoder_preference == MfH264EncoderPreference::hardware_only) continue;
+#endif
+        const auto mode = profile.encoder_preference == MfH264EncoderPreference::software_only
+            ? "software" : profile.encoder_preference == MfH264EncoderPreference::hardware_readback_only
+            ? "readback" : "direct";
+        char label[64];
+        std::snprintf(label, sizeof label, "%ux%u@%u %s", unsigned(profile.canvas.width),
+            unsigned(profile.canvas.height), unsigned(profile.canvas.frame_rate_num), mode);
+        cast_diag::event("worker", "profile", "info", label);
+        cast_diag::event("worker", "device");
+        if (!host.cast.stage_renderer.configure(profile.canvas)) {
+            cast_diag::event("worker", "device", "fail");
+            continue;
+        }
         auto* cast_device = host.cast.stage_renderer.native_d3d_device();
+        cast_diag::event("worker", "device", cast_device ? "ok" : "fail");
         if (!cast_device) {
             continue;
         }
@@ -1043,8 +1092,10 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             // tens of seconds inside an Intel driver before activating the
             // same MFT a second time for the real stream.
             probe_options.probe_hardware_encoder = false;
+            cast_diag::event("worker", "probe");
             capability_report =
                 D3D11CastCapabilityProbe::run(cast_device, probe_options);
+            cast_diag::event("worker", "probe", "ok");
             capability_probed = true;
         }
 
@@ -1065,11 +1116,14 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
         decoder_config.observe_local_source_growth = true;
         decoder_config.observe_source_buffering_events = true;
         host.cast.video_decoder.stop();
+        cast_diag::event("worker", "decoder");
         if (!host.cast.video_decoder.start(
                 cast_device, decoder_config,
                 &host.cast.pipeline_diagnostics)) {
+            cast_diag::event("worker", "decoder", "fail");
             continue;
         }
+        cast_diag::event("worker", "decoder", "ok");
         if (use_compute_nv12) {
             // No media is open yet, but the sole production decoder endpoint
             // has successfully initialized in native-NV12 mode. Per-source
@@ -1079,17 +1133,20 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             capability_report.native_nv12_source = {
                 true, true, static_cast<std::int32_t>(S_OK)};
         }
+        if (use_compute_nv12) cast_diag::event("worker", "nv12");
         if (use_compute_nv12
                 && !configure_cast_nv12_pipeline(
                     host.cast, static_cast<ID3D11Device*>(cast_device),
                     profile.canvas,
                     provisional_report.requires_encoder_copy)) {
+            cast_diag::event("worker", "nv12", "fail");
             log_line("cast stream: compute NV12 pipeline initialization failed");
             host.cast.video_decoder.stop();
             reset_cast_nv12_pipeline(host.cast);
             return false;
         }
-        if (!use_compute_nv12) reset_cast_nv12_pipeline(host.cast);
+        if (use_compute_nv12) cast_diag::event("worker", "nv12", "ok");
+        else reset_cast_nv12_pipeline(host.cast);
 
         // Compose one real encoder-ready black frame before MFT activation.
         // Passing this frame into start() lets the production encoder prove
@@ -1131,6 +1188,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             profile.canvas.frame_rate_num
                 / (2U * profile.canvas.frame_rate_den));
         host.cast.backend.reset_stream();
+        cast_diag::event("worker", "video");
         const auto encoder_started = host.cast.video_encoder.start(
             cast_device,
             encoder_config,
@@ -1147,6 +1205,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             use_compute_nv12
                 ? host.cast.last_nv12_frame->retention
                 : std::shared_ptr<void>{});
+        cast_diag::event("worker", "video", encoder_started ? "ok" : "fail");
         if (!encoder_started) {
             if (use_compute_nv12) {
                 capability_report.dxgi_h264_encoder = {
@@ -1184,6 +1243,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
             continue;
         }
 
+        cast_diag::event("worker", "audio");
         const auto audio_encoder_started = host.cast.audio_encoder.start(
             MfAacEncoderConfig{},
             [&cast, adts = std::vector<std::uint8_t>{}](
@@ -1203,6 +1263,7 @@ bool start_cast_pipeline(CastSession& cast, std::uint16_t port) {
                         adts.data(), adts.size(), pts90k);
                 }
             });
+        cast_diag::event("worker", "audio", audio_encoder_started ? "ok" : "fail");
         if (!audio_encoder_started) {
             host.cast.video_encoder.stop();
             host.cast.video_decoder.stop();

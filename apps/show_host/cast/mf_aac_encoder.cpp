@@ -1,6 +1,7 @@
 #include "mf_aac_encoder.h"
 
 #include "../host/host_utils.h"
+#include "cast_journal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -250,6 +251,7 @@ PullResult pull_output(
         return PullResult::need_input;
     }
     if (FAILED(hr) || !output.pSample) {
+        if (FAILED(hr)) cast_diag::code("aac", "ProcessOutput", hr);
         release(output.pEvents);
         if (output.pSample != caller_sample) release(output.pSample);
         return PullResult::failure;
@@ -261,7 +263,11 @@ PullResult pull_output(
     DWORD length{};
     if (SUCCEEDED(hr)) hr = contiguous->Lock(&data, nullptr, &length);
     if (SUCCEEDED(hr) && data && length > 0) {
-        consumer(data, static_cast<std::size_t>(length));
+        try { consumer(data, static_cast<std::size_t>(length)); }
+        catch (...) {
+            cast_diag::event("aac", "output", "exception");
+            hr = E_UNEXPECTED;
+        }
     }
     if (data) contiguous->Unlock();
     release(contiguous);
@@ -300,7 +306,9 @@ struct MfAacEncoder::Impl {
         startup_succeeded = false;
         running = false;
         try {
-            worker = std::thread([this] { worker_main(); });
+            worker = std::thread([this, trace = cast_diag::current] {
+                cast_diag::encoderThread(trace, *this, "aac", [this] { worker_main(); });
+            });
         } catch (...) {
             output = {};
             return false;
@@ -369,11 +377,15 @@ struct MfAacEncoder::Impl {
     void worker_main() {
         const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         IMFTransform* encoder{};
-        auto hr = CoCreateInstance(
+        HRESULT hr{};
+        try {
+        cast_diag::event("aac", "activate");
+        hr = CoCreateInstance(
             kClsidAacMftEncoder,
             nullptr,
             CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(&encoder));
+        cast_diag::result("aac", "activate", hr);
         auto* output_type = make_aac_type(config);
         auto* input_type = make_pcm_type(config);
         if (SUCCEEDED(hr)) {
@@ -406,8 +418,10 @@ struct MfAacEncoder::Impl {
         std::uint64_t expected_start_frame{};
         std::uint64_t next_output_frame{};
         ReusableMftOutputSample output_sample;
-        const auto emit_output = [this, &next_output_frame](
+        bool first_output = true;
+        const auto emit_output = [this, &next_output_frame, &first_output](
                 const std::uint8_t* data, std::size_t size) {
+            if (std::exchange(first_output, false)) cast_diag::event("aac", "output", "ok");
             OutputCallback callback;
             {
                 std::lock_guard lock(mutex);
@@ -452,6 +466,7 @@ struct MfAacEncoder::Impl {
                 break;
             }
 
+            if (first_input) cast_diag::event("aac", "input");
             hr = encoder->ProcessInput(0, sample, 0);
             if (hr == MF_E_NOTACCEPTING) {
                 const auto pulled = pull_output(
@@ -462,7 +477,14 @@ struct MfAacEncoder::Impl {
                 }
             }
             release(sample);
+            if (first_input || FAILED(hr)) cast_diag::result("aac", "input", hr);
             if (FAILED(hr)) break;
+            if (first_input) {
+                cast_diag::event("aac", "output");
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+                if (cast_diag::inject("running")) throw 1;
+#endif
+            }
 
             first_input = false;
             expected_start_frame = next.start_frame + next.frames;
@@ -478,7 +500,10 @@ struct MfAacEncoder::Impl {
             }
         }
 
-        if (FAILED(hr)) log_hresult("MF AAC encoder failed", hr);
+        if (FAILED(hr)) cast_diag::code("aac", "thread", hr);
+        } catch (...) {
+            cast_diag::event("aac", "thread", "exception");
+        }
         if (encoder) {
             static_cast<void>(encoder->ProcessMessage(
                 MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));

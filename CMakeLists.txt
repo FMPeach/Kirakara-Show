@@ -825,6 +825,18 @@ if(WIN32)
         PREFIX "lib"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+    option(KIRAKARA_TEST_CAST_FAILURES "Enable fault injection in a private Windows test DLL" OFF)
+    if(KIRAKARA_TEST_CAST_FAILURES AND KIRAKARA_BUILD_TESTS)
+        target_compile_definitions(show_host PRIVATE KIRAKARA_TEST_CAST_FAILURES)
+        add_executable(kirakara_show_cast_failure_tests tests/windows_cast_failure_tests.cpp)
+        target_link_libraries(kirakara_show_cast_failure_tests PRIVATE show_host)
+        target_compile_features(kirakara_show_cast_failure_tests PRIVATE cxx_std_20)
+        set_target_properties(kirakara_show_cast_failure_tests PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME kirakara_show_cast_failure_tests COMMAND kirakara_show_cast_failure_tests)
+        set_tests_properties(kirakara_show_cast_failure_tests PROPERTIES TIMEOUT 100)
+    endif()
+
     set(_show_distribution_notices "")
     foreach(_notice IN ITEMS LICENSE THIRD_PARTY_NOTICES.md
             third_party/signalsmith-stretch/LICENSE.txt
