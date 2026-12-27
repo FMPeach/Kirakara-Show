@@ -3,8 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 int main() {
@@ -18,10 +20,24 @@ int main() {
     auto host = show_host_create();
     if (!host) return 2;
     unsigned id{};
+    auto journal = [&] {
+        wchar_t file[32];
+        std::swprintf(file, 32, L"%016X.show", id);
+        std::ifstream input(dir / file);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    auto stop_error = [&] {
+        show_host_set_cast_operation(host, ++id);
+        SetEnvironmentVariableA("KIRAKARA_CAST_TEST_FAILURE", "stop");
+        const bool failed = !show_host_try_stop_cast_stream(host);
+        SetEnvironmentVariableA("KIRAKARA_CAST_TEST_FAILURE", nullptr);
+        return failed && show_host_try_stop_cast_stream(host)
+            && journal().find("host|stop|exception") != std::string::npos;
+    };
     auto attempt = [&](const char* fault, bool starts, const char* record) {
         SetEnvironmentVariableA("KIRAKARA_CAST_TEST_FAILURE", fault);
         show_host_set_cast_operation(host, ++id);
-        show_host_stop_cast_stream(host);
+        if (!show_host_try_stop_cast_stream(host)) return false;
         const bool started = show_host_start_cast_stream(host, 0);
         const bool lost = fault && std::strcmp(fault, "running") == 0;
         if (starts && started) {
@@ -32,16 +48,16 @@ int main() {
         }
         const auto port = show_host_get_cast_stream_port(host);
         show_host_stop_cast_stream(host);
-        wchar_t file[32];
-        std::swprintf(file, 32, L"%016X.show", id);
-        std::ifstream input(dir / file);
-        std::string log{std::istreambuf_iterator<char>(input), {}};
+        const auto log = journal();
         std::printf("%s started=%d listening=%d\n%s", fault ? fault : "restart",
             int(started), int(port != 0), log.c_str());
         return started == starts && (port != 0) == (starts && !lost)
             && !show_host_get_cast_stream_port(host) && log.find(record) != std::string::npos;
     };
-    const bool ok = attempt("listen", false, "http|listen|fail")
+    const bool ok = stop_error()
+        && attempt("prepare", false, "host|start|exception")
+        && journal().find("host|rollback|ok") != std::string::npos
+        && attempt("listen", false, "http|listen|fail")
         && attempt("h264", false, "h264|thread|exception")
         && attempt("aac", false, "aac|thread|exception")
         && attempt("running", true, "aac|thread|exception")

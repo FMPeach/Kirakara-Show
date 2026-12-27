@@ -825,6 +825,15 @@ if(WIN32)
         PREFIX "lib"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+    if(KIRAKARA_BUILD_TESTS)
+        add_executable(kirakara_show_cast_encoder_thread_tests tests/cast_encoder_thread_tests.cpp)
+        target_compile_features(kirakara_show_cast_encoder_thread_tests PRIVATE cxx_std_20)
+        target_compile_definitions(kirakara_show_cast_encoder_thread_tests PRIVATE NOMINMAX)
+        target_link_libraries(kirakara_show_cast_encoder_thread_tests PRIVATE user32)
+        add_test(NAME kirakara_show_cast_encoder_thread_tests COMMAND kirakara_show_cast_encoder_thread_tests)
+        set_tests_properties(kirakara_show_cast_encoder_thread_tests PROPERTIES TIMEOUT 15)
+    endif()
+
     option(KIRAKARA_TEST_CAST_FAILURES "Enable fault injection in a private Windows test DLL" OFF)
     if(KIRAKARA_TEST_CAST_FAILURES AND KIRAKARA_BUILD_TESTS)
         target_compile_definitions(show_host PRIVATE KIRAKARA_TEST_CAST_FAILURES)

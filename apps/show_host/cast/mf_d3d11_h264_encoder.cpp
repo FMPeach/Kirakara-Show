@@ -561,6 +561,9 @@ HRESULT consume_encoded_output(
     hr = encoder->ProcessOutput(0, 1, &output, &status);
     static_cast<void>(status);
     if (FAILED(hr)) {
+        if (hr != MF_E_TRANSFORM_NEED_MORE_INPUT && hr != MF_E_TRANSFORM_STREAM_CHANGE) {
+            cast_diag::code("h264", "ProcessOutput", hr);
+        }
         release(output.pEvents);
         if (output.pSample != caller_sample) release(output.pSample);
         return hr;
@@ -1205,6 +1208,7 @@ struct MfD3D11H264Encoder::Impl {
             MFMediaType_Video, MFVideoFormat_H264};
         IMFActivate** activations{};
         UINT32 activation_count{};
+        cast_diag::event("h264", "MFTEnumEx");
         auto hr = MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
             MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -1212,21 +1216,17 @@ struct MfD3D11H264Encoder::Impl {
             &output_info,
             &activations,
             &activation_count);
-        if (FAILED(hr)) {
-            cast_diag::code("h264", "MFTEnumEx", hr);
-            return false;
-        }
+        cast_diag::result("h264", "MFTEnumEx", hr);
+        if (FAILED(hr)) return false;
 
         for (UINT32 i = 0; i < activation_count && !*encoder; ++i) {
             IMFTransform* candidate{};
             hr = activate(activations[i], &candidate);
             IMFMediaEventGenerator* candidate_events{};
-            if (SUCCEEDED(hr) && configure_hardware_transform(
-                    candidate,
-                    device_manager,
-                    config,
-                    !readback_input,
-                    &candidate_events)) {
+            if (SUCCEEDED(hr) && configure([&] {
+                    return configure_hardware_transform(candidate, device_manager,
+                        config, !readback_input, &candidate_events);
+                })) {
                 *encoder = candidate;
                 *event_generator = candidate_events;
                 *uses_readback_input = readback_input;
@@ -1242,10 +1242,22 @@ struct MfD3D11H264Encoder::Impl {
         return *encoder && *event_generator;
     }
 
+    template<class Configure>
+    static bool configure(Configure run) {
+        cast_diag::event("h264", "configure");
+        const bool ok = run();
+        cast_diag::event("h264", "configure", ok ? "ok" : "fail");
+        return ok;
+    }
+
     static HRESULT activate(IMFActivate* mft, IMFTransform** target) {
         wchar_t name[128]{};
-        if (SUCCEEDED(mft->GetString(MFT_FRIENDLY_NAME_Attribute, name, 128, nullptr)))
+        if (cast_diag::current && cast_diag::current->operation.load() &&
+            SUCCEEDED(mft->GetString(MFT_FRIENDLY_NAME_Attribute, name, 128, nullptr))) {
             cast_diag::name("h264", "mft", name);
+        } else {
+            cast_diag::event("h264", "mft", "info");
+        }
         cast_diag::event("h264", "activate");
         const auto hr = mft->ActivateObject(IID_PPV_ARGS(target));
         cast_diag::result("h264", "activate", hr);
@@ -1261,6 +1273,7 @@ struct MfD3D11H264Encoder::Impl {
             MFMediaType_Video, MFVideoFormat_H264};
         IMFActivate** activations{};
         UINT32 activation_count{};
+        cast_diag::event("h264", "MFTEnumEx");
         auto hr = MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -1268,16 +1281,15 @@ struct MfD3D11H264Encoder::Impl {
             &output_info,
             &activations,
             &activation_count);
-        if (FAILED(hr)) {
-            cast_diag::code("h264", "MFTEnumEx", hr);
-            return false;
-        }
+        cast_diag::result("h264", "MFTEnumEx", hr);
+        if (FAILED(hr)) return false;
 
         for (UINT32 i = 0; i < activation_count && !*encoder; ++i) {
             IMFTransform* candidate{};
             hr = activate(activations[i], &candidate);
-            if (SUCCEEDED(hr)
-                    && configure_software_transform(candidate, config)) {
+            if (SUCCEEDED(hr) && configure([&] {
+                    return configure_software_transform(candidate, config);
+                })) {
                 *encoder = candidate;
             } else {
                 release(candidate);
@@ -1382,11 +1394,14 @@ struct MfD3D11H264Encoder::Impl {
             const bool force_hardware_readback = config.preference
                 == MfH264EncoderPreference::hardware_readback_only;
             UINT reset_token{};
-            const auto manager_result = MFCreateDXGIDeviceManager(
+            cast_diag::event("h264", "manager");
+            auto manager_result = MFCreateDXGIDeviceManager(
                 &reset_token, &device_manager);
+            if (SUCCEEDED(manager_result)) {
+                manager_result = device_manager->ResetDevice(device, reset_token);
+            }
+            cast_diag::result("h264", "manager", manager_result);
             if (SUCCEEDED(manager_result)
-                    && SUCCEEDED(device_manager->ResetDevice(
-                        device, reset_token))
                     && activate_hardware_encoder(
                         device_manager,
                         force_hardware_readback,

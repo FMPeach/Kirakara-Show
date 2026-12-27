@@ -295,13 +295,17 @@ LRESULT CALLBACK stage_proc(
             cast_diag::Scope trace(&host->cast.journal);
             cast_diag::event("host", "stop");
             try {
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+                if (cast_diag::inject("stop")) throw 1;
+#endif
                 handle_stop_cast_stream(*host);
                 cast_diag::event("host", "stop", "ok");
+                return TRUE;
             } catch (...) {
                 cast_diag::event("host", "stop", "exception");
             }
         }
-        return 0;
+        return FALSE;
     case kCastMediaEndedMessage:
         if (host) with_cast_worker_fenced(*host, [&] {
             const auto revision = host->playback.video_timeline_revision.load(

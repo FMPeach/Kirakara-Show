@@ -1030,15 +1030,19 @@ SHOW_HOST_API std::uint16_t show_host_get_cast_stream_port(
         ? host->cast.published_port.load(std::memory_order_acquire) : 0;
 }
 
-SHOW_HOST_API void show_host_stop_cast_stream(ShowHostHandle handle) {
+SHOW_HOST_API bool show_host_try_stop_cast_stream(ShowHostHandle handle) {
     auto* host = as_host(handle);
-    if (host && host->window) {
-        try {
-            SendMessageW(host->window, kHostStopCastStreamMessage, 0, 0);
-        } catch (...) {
-            host->cast.journal.append("host", "stop", "exception", "");
-        }
+    if (!host || !host->window) return false;
+    try {
+        return SendMessageW(host->window, kHostStopCastStreamMessage, 0, 0) == TRUE;
+    } catch (...) {
+        host->cast.journal.append("host", "stop", "exception", "");
+        return false;
     }
+}
+
+SHOW_HOST_API void show_host_stop_cast_stream(ShowHostHandle handle) {
+    static_cast<void>(show_host_try_stop_cast_stream(handle));
 }
 
 } // extern "C"
