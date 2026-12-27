@@ -4,6 +4,7 @@ project(KirakaraShow VERSION 0.1.0 LANGUAGES CXX)
 
 option(KIRAKARA_BUILD_TESTS "Build Kirakara Show tests" ON)
 option(KIRAKARA_BUILD_SKIA "Build Kirakara Show Skia renderer" OFF)
+option(KIRAKARA_BUILD_IOS_HOST "Build Kirakara Show iPadOS playback framework" OFF)
 option(KIRAKARA_BUILD_MACOS_DEMO "Build Kirakara Show macOS Skia + Metal demo" ON)
 option(KIRAKARA_BUILD_MACOS_HOST "Build Kirakara Show macOS playback library" OFF)
 
@@ -962,8 +963,15 @@ if(KIRAKARA_BUILD_SKIA)
             message(FATAL_ERROR "KIRAKARA_BUILD_SKIA requires macOS 10.15 or newer for std::filesystem")
         endif()
         set(_kirakara_skia_platform_sources src/skia/platform/font_platform_macos.cpp)
-        set(_kirakara_skia_platform_libs
-            "-framework ApplicationServices"
+        if(IOS)
+            set(_kirakara_ui_framework UIKit)
+            set(_kirakara_audience apps/show_host_ios/audience.mm)
+        else()
+            set(_kirakara_ui_framework Cocoa)
+            set(_kirakara_audience apps/show_host_macos/stage/audience.mm)
+            set(_kirakara_skia_platform_libs "-framework ApplicationServices")
+        endif()
+        list(APPEND _kirakara_skia_platform_libs
             "-framework CoreFoundation"
             "-framework CoreGraphics"
             "-framework CoreText"
@@ -1032,23 +1040,25 @@ if(KIRAKARA_BUILD_SKIA)
         PUBLIC Kirakara::Show
         PRIVATE kirakara_skia_sdk ${_kirakara_skia_platform_libs})
 
-    if(APPLE AND (KIRAKARA_BUILD_MACOS_DEMO OR KIRAKARA_BUILD_MACOS_HOST))
+    if((IOS AND KIRAKARA_BUILD_IOS_HOST) OR
+       (APPLE AND NOT IOS AND (KIRAKARA_BUILD_MACOS_DEMO OR KIRAKARA_BUILD_MACOS_HOST)))
         enable_language(OBJCXX)
         add_subdirectory(apps/show_host_shared/overlay)
-        add_library(kirakara_macos_render INTERFACE)
-        target_compile_features(kirakara_macos_render INTERFACE cxx_std_20)
-        target_compile_options(kirakara_macos_render INTERFACE
+        add_library(kirakara_apple_render INTERFACE)
+        target_compile_features(kirakara_apple_render INTERFACE cxx_std_20)
+        target_compile_options(kirakara_apple_render INTERFACE
             -Wall -Wextra -Wpedantic -fobjc-arc)
-        target_link_libraries(kirakara_macos_render
+        target_link_libraries(kirakara_apple_render
             INTERFACE
                 kirakara_show_host_hud
                 Kirakara::ShowSkia
                 Kirakara::Show
                 kirakara_skia_sdk
-                "-framework Cocoa"
+                "-framework ${_kirakara_ui_framework}"
                 "-framework CoreFoundation"
                 "-framework CoreGraphics"
                 "-framework ImageIO"
+                "-framework Foundation"
                 "-framework Metal"
                 "-framework MetalKit"
                 "-framework QuartzCore"
@@ -1057,19 +1067,19 @@ if(KIRAKARA_BUILD_SKIA)
             get_filename_component(_kirakara_skia_lib_dir "${KIRAKARA_SKIA_LIBRARY}" DIRECTORY)
             foreach(_dep png jpeg webp zlib wuffs expat freetype2 skcms)
                 if(EXISTS "${_kirakara_skia_lib_dir}/lib${_dep}.a")
-                    target_link_libraries(kirakara_macos_render INTERFACE "${_kirakara_skia_lib_dir}/lib${_dep}.a")
+                    target_link_libraries(kirakara_apple_render INTERFACE "${_kirakara_skia_lib_dir}/lib${_dep}.a")
                 endif()
             endforeach()
         endif()
-        if(KIRAKARA_BUILD_MACOS_DEMO)
+        if(NOT IOS AND KIRAKARA_BUILD_MACOS_DEMO)
             add_executable(kirakara_show_macos_demo apps/macos_demo/main.mm)
-            target_link_libraries(kirakara_show_macos_demo PRIVATE kirakara_macos_render)
+            target_link_libraries(kirakara_show_macos_demo PRIVATE kirakara_apple_render)
         endif()
-        if(KIRAKARA_BUILD_MACOS_HOST)
+        if(IOS OR KIRAKARA_BUILD_MACOS_HOST)
             add_library(kirakara_host SHARED
                 apps/show_host/cast/aac_adts_packetizer.cpp
                 apps/show_host/cast/mpeg_ts_muxer.cpp
-                apps/show_host_macos/stage/audience.mm
+                ${_kirakara_audience}
                 apps/show_host_macos/cast/cast.mm
                 apps/show_host_macos/cast/cast_http.cpp
                 apps/show_host_macos/cast/cast_video.mm
@@ -1078,13 +1088,22 @@ if(KIRAKARA_BUILD_SKIA)
                 apps/show_host_macos/stage/stage.mm)
             set_target_properties(kirakara_host PROPERTIES OUTPUT_NAME "show_host")
             target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
-            target_link_libraries(kirakara_host PRIVATE kirakara_macos_render
+            target_link_libraries(kirakara_host PRIVATE kirakara_apple_render
                 "-framework AVFoundation" "-framework AudioToolbox"
                 "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
                 "-framework Network" "-framework MediaToolbox" "-framework CoreImage"
                 "-framework VideoToolbox")
-            include(tools/collect_host_binary.cmake)
-            kirakara_collect_host_binary(kirakara_host)
+            if(IOS)
+                set_target_properties(kirakara_host PROPERTIES
+                    FRAMEWORK TRUE OUTPUT_NAME KirakaraShow
+                    MACOSX_FRAMEWORK_IDENTIFIER com.kirakara.show
+                    MACOSX_FRAMEWORK_SHORT_VERSION_STRING "1.0"
+                    MACOSX_FRAMEWORK_BUNDLE_VERSION "1"
+                    BUILD_WITH_INSTALL_RPATH TRUE INSTALL_NAME_DIR "@rpath")
+            else()
+                include(tools/collect_host_binary.cmake)
+                kirakara_collect_host_binary(kirakara_host)
+            endif()
         endif()
     endif()
 endif()

@@ -235,10 +235,12 @@ struct CastVideo::Impl {
         if (!encoder_spec) {
             return false;
         }
-        CFDictionarySetValue(
-            encoder_spec.get(),
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-            kCFBooleanTrue);
+        if (@available(iOS 17.4, *)) {
+            CFDictionarySetValue(
+                encoder_spec.get(),
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+                kCFBooleanTrue);
+        }
 
         ScopedCF<CFMutableDictionaryRef> source_attrs(CFDictionaryCreateMutable(
             kCFAllocatorDefault,
