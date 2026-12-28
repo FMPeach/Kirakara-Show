@@ -401,9 +401,11 @@ static CastClockTick update_cast_program_clock(
         reset_cast_nv12_pipeline(cast);
         return false;
     }
+    // Keep depth pitch zero for 2D NV12 uploads. Some AMD drivers read
+    // past the UV plane when given the full buffer size.
     context->UpdateSubresource(idle_texture, 0, nullptr,
         black_nv12.data(), canvas.width,
-        static_cast<UINT>(black_nv12.size()));
+        0);
     context->Release();
     if (FAILED(device->GetDeviceRemovedReason())) {
         reset_cast_nv12_pipeline(cast);
@@ -1544,7 +1546,7 @@ static void refresh_cast_idle_background(CastSession& cast,
     context->UpdateSubresource(
         static_cast<ID3D11Texture2D*>(lease.compose_texture()),
         0, nullptr, pixels.data(), canvas.width,
-        static_cast<UINT>(pixels.size()));
+        0);
     if (FAILED(device->GetDeviceRemovedReason())) return;
     auto format = cast.nv12_idle_frame->format();
     format.video_primaries = MFVideoPrimaries_BT709;
