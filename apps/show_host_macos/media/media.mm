@@ -24,10 +24,8 @@
 #include <utility>
 #include <vector>
 
-#ifndef KIRAKARA_BUILD_IOS_HOST
 #include <array>
 #include <mutex>
-#endif
 
 namespace kirakara::show::macos {
 namespace {
@@ -67,7 +65,6 @@ struct JointStart {
     CMTime scheduled{kCMTimeInvalid};
 };
 
-#ifndef KIRAKARA_BUILD_IOS_HOST
 struct CastSamples {
     static constexpr int rate = 48000;
     struct Sample {
@@ -77,6 +74,9 @@ struct CastSamples {
     std::array<Sample, rate> ring;
     std::mutex mutex;
     int64_t cursor{-1};
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    int64_t last_position{-1};
+#endif
     std::atomic<bool> enabled{};
 
     void capture(const AudioBufferList& buffers, CMItemCount frames,
@@ -111,12 +111,20 @@ struct CastSamples {
     void reset() {
         std::lock_guard lock(mutex);
         cursor = -1;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        last_position = -1;
+#endif
         for (auto& sample : ring) sample.time = -1;
     }
 
     void read(double position, float gain, float* output, unsigned frames) {
         std::lock_guard lock(mutex);
         const auto now = std::max(0LL, std::llround(position * rate));
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (now <= last_position) return;
+        last_position = now;
+        if (cursor > now + rate / 15) return;
+#endif
         if (cursor < 0 || std::abs(now - cursor) > rate / 15) cursor = now;
         for (unsigned i = 0; i < frames; ++i, ++cursor) {
             const auto& sample = ring[cursor % rate];
@@ -127,12 +135,9 @@ struct CastSamples {
         }
     }
 };
-#endif
 
 struct AudioTapSharedState {
-#ifndef KIRAKARA_BUILD_IOS_HOST
     CastSamples cast;
-#endif
     std::atomic<int> key{};
     std::atomic<int> active_track{kTrackVocal};
     std::atomic<std::uint64_t> reset_generation{0};
@@ -383,11 +388,9 @@ void tap_process(MTAudioProcessingTapRef tap, CMItemCount requested,
         zero_buffer_list(buffers, *frames, ctx->format);
     }
     ctx->was_active = active;
-#ifndef KIRAKARA_BUILD_IOS_HOST
     if (active && ctx->capacity >= *frames) {
         ctx->shared->cast.capture(*buffers, *frames, ctx->format, range.start);
     }
-#endif
 }
 
 AVMutableAudioMixInputParameters* make_tap_input_params(
@@ -623,6 +626,9 @@ struct Media::Impl {
     bool wants_playing{false};
     int clock_mode{kClockAudioMaster};
     int volume_percent{100};
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    bool airplay_active{};
+#endif
     int key_semitones{0};
     int active_track{kTrackVocal};
     bool has_separate_audio{false};
@@ -842,7 +848,9 @@ struct Media::Impl {
 
     void apply_volume_and_mute() {
         float gain = volume_percent / 100.0f;
-#ifndef KIRAKARA_BUILD_IOS_HOST
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (airplay_active) gain = 0.0f;
+#else
         if (tap_state->cast.enabled) gain = 0.0f;
 #endif
         if (has_separate_audio) {
@@ -1435,6 +1443,11 @@ struct Media::Impl {
                 attach_observer(video_item, video_observer, 0);
             }
 
+#if TARGET_OS_IOS
+            video_player.allowsExternalPlayback = NO;
+            audio_player.allowsExternalPlayback = NO;
+            secondary_audio_player.allowsExternalPlayback = NO;
+#endif
             apply_volume_and_mute();
             loaded = (video_player != nil || audio_player != nil);
             return loaded;
@@ -1811,26 +1824,38 @@ void Media::pause() {
 
 void Media::seek(double seconds) {
     if (!impl_) return;
-#ifndef KIRAKARA_BUILD_IOS_HOST
     impl_->tap_state->cast.reset();
-#endif
     impl_->seek(seconds);
 }
 
-#ifndef KIRAKARA_BUILD_IOS_HOST
 void Media::set_casting(bool enabled) {
     if (!impl_) return;
     auto& samples = impl_->tap_state->cast;
     samples.enabled = enabled;
     samples.reset();
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    if (!enabled) set_airplay_active(false);
+#else
+    impl_->apply_volume_and_mute();
+#endif
+}
+
+#ifdef KIRAKARA_BUILD_IOS_HOST
+void Media::set_airplay_active(bool active) {
+    if (!impl_) return;
+    impl_->airplay_active = active;
     impl_->apply_volume_and_mute();
 }
+#endif
 
 void Media::read_cast_audio(float* stereo, unsigned frames) {
     if (!impl_ || !impl_->wants_playing || impl_->is_master_seek_in_flight() || buffering()) return;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    AVPlayer* audio = impl_->has_separate_audio ? impl_->active_separate_audio_player() : impl_->video_player;
+    if (ended() || audio.timeControlStatus != AVPlayerTimeControlStatusPlaying) return;
+#endif
     impl_->tap_state->cast.read(position(), impl_->volume_percent / 100.0f, stereo, frames);
 }
-#endif
 
 void Media::set_volume(int percent) {
     if (impl_) impl_->set_volume(percent);

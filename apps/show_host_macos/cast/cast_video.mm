@@ -19,7 +19,7 @@ namespace kirakara::show::macos {
 
 namespace {
 
-constexpr double kKeyFrameIntervalSeconds = TARGET_OS_OSX ? 0.5 : 1.0;
+constexpr double kKeyFrameIntervalSeconds = 0.5;
 constexpr int32_t kPtsTimeScale = 90000;
 
 template <typename T>
@@ -228,22 +228,22 @@ struct CastVideo::Impl {
         std::lock_guard<std::mutex> lock(session_mutex_);
         stop_locked();
 
-#if TARGET_OS_OSX
         if (fps == 60 && !prepare(width, height, fps, 6000000, true)) {
             NSLog(@"Kirakara Cast: 1080p60 hardware unavailable, trying 1080p30");
             fps = 30;
         }
         if (fps != 60) {
+#if TARGET_OS_OSX
             software = software || !prepare(width, height, fps, 4500000, true);
             if (software && !prepare(width, height, fps, 4000000, false)) return false;
+#else
+            software = false;
+            if (!prepare(width, height, fps, 4500000, true)) return false;
+#endif
         }
+#if TARGET_OS_OSX
         NSLog(@"Kirakara Cast: H.264 %ux%u@%u %@", width, height, fps,
               software ? @"software" : @"hardware");
-#else
-        software = false;
-        if (!prepare(width, height, fps, 5000000, true)) {
-            return false;
-        }
 #endif
         fps_ = fps;
         output_ = std::move(output);
@@ -251,7 +251,7 @@ struct CastVideo::Impl {
     }
 
     bool prepare(unsigned width, unsigned height, unsigned fps,
-                 int32_t bitrate, bool hardware) {
+                 int32_t bitrate, [[maybe_unused]] bool hardware) {
         ScopedCF<CFMutableDictionaryRef> encoder_spec(CFDictionaryCreateMutable(
             kCFAllocatorDefault,
             0,
@@ -266,12 +266,12 @@ struct CastVideo::Impl {
             hardware ? kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
                      : kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
             hardware ? kCFBooleanTrue : kCFBooleanFalse);
-#else
+#elif !TARGET_OS_SIMULATOR
         if (@available(iOS 17.4, *)) {
             CFDictionarySetValue(
                 encoder_spec.get(),
-                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-                hardware ? kCFBooleanTrue : kCFBooleanFalse);
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+                kCFBooleanTrue);
         }
 #endif
 
@@ -574,6 +574,13 @@ struct CastVideo::Impl {
             }
 
             const uint8_t nal_type = raw_bytes[offset] & 0x1FU;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+            if (annex_b.empty() && nal_type != 9) {
+                append_start_code(annex_b);
+                annex_b.push_back(0x09);
+                annex_b.push_back(0xf0);
+            }
+#endif
             if (keyframe && has_format_param_sets && !emitted_param_sets
                     && nal_type != 9) {
                 emitted_param_sets =

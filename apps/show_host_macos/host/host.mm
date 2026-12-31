@@ -111,8 +111,9 @@ struct Host {
     std::shared_ptr<Stage> idle = std::make_shared<Stage>(fonts);
     std::shared_ptr<Stage> stage = idle;
     std::unique_ptr<Audience> audience;
-#ifndef KIRAKARA_BUILD_IOS_HOST
     std::unique_ptr<Cast> cast;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    bool airplay_active{};
 #endif
     Buffer video, background;
     host::HudState hud;
@@ -146,12 +147,13 @@ struct Host {
         }
     }
 
-#ifndef KIRAKARA_BUILD_IOS_HOST
     std::unique_ptr<Cast> take_cast() {
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        airplay_active = false;
+#endif
         if (cast && playback.media) playback.media->set_casting(false);
         return std::move(cast);
     }
-#endif
 
     bool load(const host::Program& program, bool seamless) {
         std::shared_ptr<Prepared> next;
@@ -174,14 +176,21 @@ struct Host {
         hold_previous = seamless && video.pixels && next->media->width() > 0;
         video.reset();
         playback.replace(next->media);
-#ifndef KIRAKARA_BUILD_IOS_HOST
-        if (cast && cast->port()) playback.media->set_casting(true);
+        if (cast && cast->port()) {
+            playback.media->set_casting(true);
+#ifdef KIRAKARA_BUILD_IOS_HOST
+            if (airplay_active) playback.media->set_airplay_active(true);
 #endif
+        }
         stage = std::move(next->stage);
         return true;
     }
 
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    CVPixelBufferRef render(bool audience_frame, CVPixelBufferRef previous = nullptr) {
+#else
     CVPixelBufferRef render(bool audience_frame) {
+#endif
         @autoreleasepool {
             std::lock_guard drawing(render_mutex);
             std::unique_lock lock(mutex);
@@ -195,7 +204,12 @@ struct Host {
                     video.reset(pixels);
                     hold_previous = false;
                 }
-                if (hold_previous && position < 1.0) return nullptr;
+                if (hold_previous && position < 1.0) {
+#ifdef KIRAKARA_BUILD_IOS_HOST
+                    if (previous && !media->failed()) return CVPixelBufferRetain(previous);
+#endif
+                    return nullptr;
+                }
             }
             Frame frame;
             Buffer source;
@@ -302,15 +316,11 @@ void show_host_destroy(void* handle) {
         if (!node) return;
         h = std::move(node.mapped());
     }
-#ifndef KIRAKARA_BUILD_IOS_HOST
     std::unique_ptr<Cast> cast;
-#endif
     {
         std::lock_guard lock(h->mutex);
         h->closed = true;
-#ifndef KIRAKARA_BUILD_IOS_HOST
         cast = std::move(h->cast);
-#endif
         h->audience->set_visible(false);
         h->playback.stop();
     }
@@ -318,15 +328,21 @@ void show_host_destroy(void* handle) {
     if (h->monitor_started) nw_path_monitor_cancel(h->monitor);
 }
 
-#ifndef KIRAKARA_BUILD_IOS_HOST
 bool show_host_start_cast_stream(void* handle, uint16_t port) {
     auto host = lookup(handle);
     if (!host) return false;
     std::weak_ptr<Host> weak = host;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    auto render = [weak](CVPixelBufferRef previous) -> CVPixelBufferRef {
+        auto current = weak.lock();
+        return current ? current->render(true, previous) : nullptr;
+    };
+#else
     auto render = [weak]() -> CVPixelBufferRef {
         auto current = weak.lock();
         return current ? current->render(true) : nullptr;
     };
+#endif
     auto audio = [weak](float* samples, unsigned frames) {
         if (auto current = weak.lock()) {
             std::lock_guard lock(current->mutex);
@@ -362,6 +378,16 @@ uint16_t show_host_get_cast_stream_port(void* handle) {
 
 void show_host_stop_cast_stream(void* handle) {
     access_host(handle, [](Host& h) { return h.take_cast(); });
+}
+
+#ifdef KIRAKARA_BUILD_IOS_HOST
+bool show_host_set_airplay_active(void* handle, uint16_t port, bool active) {
+    return access_host(handle, [port, active](Host& h) {
+        if (!port || !h.cast || h.cast->port() != port) return false;
+        h.airplay_active = active;
+        if (h.playback.media) h.playback.media->set_airplay_active(active);
+        return true;
+    });
 }
 #endif
 

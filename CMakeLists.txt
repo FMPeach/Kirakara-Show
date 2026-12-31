@@ -1095,7 +1095,13 @@ if(KIRAKARA_BUILD_SKIA)
             target_link_libraries(kirakara_show_macos_demo PRIVATE kirakara_apple_render)
         endif()
         if(IOS)
-            add_library(kirakara_host SHARED apps/show_host_ios/audience.mm)
+            add_library(kirakara_host SHARED
+                apps/show_host_ios/audience.mm
+                apps/show_host_ios/cast_hls.cpp
+                apps/show_host/cast/aac_adts_packetizer.cpp
+                apps/show_host/cast/mpeg_ts_muxer.cpp
+                apps/show_host_macos/cast/cast.mm
+                apps/show_host_macos/cast/cast_video.mm)
             target_compile_definitions(kirakara_host PRIVATE KIRAKARA_BUILD_IOS_HOST)
         elseif(KIRAKARA_BUILD_MACOS_HOST)
             add_library(kirakara_host SHARED
@@ -1106,8 +1112,6 @@ if(KIRAKARA_BUILD_SKIA)
                 apps/show_host_macos/cast/cast_http.cpp
                 apps/show_host_macos/cast/cast_video.mm
             )
-            target_link_libraries(kirakara_host PRIVATE
-                "-framework AudioToolbox" "-framework VideoToolbox")
         endif()
         if(TARGET kirakara_host)
             target_sources(kirakara_host PRIVATE
@@ -1117,6 +1121,7 @@ if(KIRAKARA_BUILD_SKIA)
             set_target_properties(kirakara_host PROPERTIES OUTPUT_NAME "show_host")
             target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
             target_link_libraries(kirakara_host PRIVATE kirakara_apple_render
+                "-framework AudioToolbox" "-framework VideoToolbox"
                 "-framework AVFoundation"
                 "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
                 "-framework Network" "-framework MediaToolbox" "-framework CoreImage")
