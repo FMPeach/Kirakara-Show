@@ -1006,12 +1006,21 @@ SHOW_HOST_API std::uint32_t show_host_get_height(ShowHostHandle handle) {
     return host ? host->frame_height.load() : 0;
 }
 
+SHOW_HOST_API void show_host_set_cast_operation(ShowHostHandle handle, uint64_t operation) {
+    if (auto* host = as_host(handle)) host->cast.journal.operation = operation;
+}
+
 SHOW_HOST_API bool show_host_start_cast_stream(
     ShowHostHandle handle, std::uint16_t port) {
     auto* host = as_host(handle);
     if (!host || !host->window) return false;
-    return SendMessageW(host->window, kHostStartCastStreamMessage,
-        static_cast<WPARAM>(port), 0) == TRUE;
+    try {
+        return SendMessageW(host->window, kHostStartCastStreamMessage,
+            static_cast<WPARAM>(port), 0) == TRUE;
+    } catch (...) {
+        host->cast.journal.append("host", "start", "exception", "");
+        return false;
+    }
 }
 
 SHOW_HOST_API std::uint16_t show_host_get_cast_stream_port(
@@ -1021,11 +1030,19 @@ SHOW_HOST_API std::uint16_t show_host_get_cast_stream_port(
         ? host->cast.published_port.load(std::memory_order_acquire) : 0;
 }
 
-SHOW_HOST_API void show_host_stop_cast_stream(ShowHostHandle handle) {
+SHOW_HOST_API bool show_host_try_stop_cast_stream(ShowHostHandle handle) {
     auto* host = as_host(handle);
-    if (host && host->window) {
-        SendMessageW(host->window, kHostStopCastStreamMessage, 0, 0);
+    if (!host || !host->window) return false;
+    try {
+        return SendMessageW(host->window, kHostStopCastStreamMessage, 0, 0) == TRUE;
+    } catch (...) {
+        host->cast.journal.append("host", "stop", "exception", "");
+        return false;
     }
+}
+
+SHOW_HOST_API void show_host_stop_cast_stream(ShowHostHandle handle) {
+    static_cast<void>(show_host_try_stop_cast_stream(handle));
 }
 
 } // extern "C"

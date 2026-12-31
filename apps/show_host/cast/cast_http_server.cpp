@@ -1,4 +1,5 @@
 #include "cast_http_server.h"
+#include "cast_journal.h"
 #include "cast_pipeline_diagnostics.h"
 
 #include <algorithm>
@@ -83,11 +84,23 @@ bool CastHttpServer::start(std::uint16_t port) {
     if (running_.load()) return true;
 
     WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    cast_diag::event("http", "listen");
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+    if (cast_diag::inject("listen")) {
+        cast_diag::event("http", "listen", "fail");
+        return false;
+    }
+#endif
+    const auto startup = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (startup != 0) {
+        cast_diag::code("http", "WSAStartup", startup, "wsa");
+        return false;
+    }
     wsa_started_ = true;
 
     listen_socket_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listen_socket_ == INVALID_SOCKET) {
+        cast_diag::code("http", "socket", WSAGetLastError(), "wsa");
         stop();
         return false;
     }
@@ -97,7 +110,11 @@ bool CastHttpServer::start(std::uint16_t port) {
         reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
     u_long nonblocking = 1;
-    ioctlsocket(listen_socket_, FIONBIO, &nonblocking);
+    if (ioctlsocket(listen_socket_, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+        cast_diag::code("http", "ioctlsocket", WSAGetLastError(), "wsa");
+        stop();
+        return false;
+    }
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -105,11 +122,13 @@ bool CastHttpServer::start(std::uint16_t port) {
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(listen_socket_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))
             == SOCKET_ERROR) {
+        cast_diag::code("http", "bind", WSAGetLastError(), "wsa");
         stop();
         return false;
     }
 
     if (listen(listen_socket_, SOMAXCONN) == SOCKET_ERROR) {
+        cast_diag::code("http", "listen", WSAGetLastError(), "wsa");
         stop();
         return false;
     }
@@ -119,20 +138,33 @@ bool CastHttpServer::start(std::uint16_t port) {
     if (getsockname(listen_socket_,
             reinterpret_cast<sockaddr*>(&bound), &bound_size)
             == SOCKET_ERROR) {
+        cast_diag::code("http", "getsockname", WSAGetLastError(), "wsa");
         stop();
         return false;
     }
 
     port_ = ntohs(bound.sin_port);
     running_.store(true);
-    accept_thread_ = std::thread(&CastHttpServer::accept_loop, this);
+    try {
+        accept_thread_ = std::thread([this, trace = cast_diag::current] {
+            cast_diag::Scope scope(trace);
+            try { accept_loop(); }
+            catch (...) { cast_diag::event("http", "accept", "exception"); }
+            if (running_.exchange(false)) cast_diag::notifyFailure();
+        });
+    } catch (...) {
+        cast_diag::event("http", "listen", "exception");
+        stop();
+        return false;
+    }
+    cast_diag::event("http", "listen", "ok");
     return true;
 }
 
 void CastHttpServer::stop() {
     running_.store(false);
-    close_socket(listen_socket_);
     if (accept_thread_.joinable()) accept_thread_.join();
+    close_socket(listen_socket_);
     close_active_clients();
 
     std::vector<std::thread> threads;
@@ -167,13 +199,22 @@ void CastHttpServer::accept_loop() {
         timeval timeout{0, 100000};
         const auto ready = select(0, &read_set, nullptr, nullptr, &timeout);
         if (!running_.load()) break;
-        if (ready <= 0 || !FD_ISSET(listen_socket_, &read_set)) continue;
+        if (ready == SOCKET_ERROR) {
+            cast_diag::code("http", "select", WSAGetLastError(), "wsa");
+            break;
+        }
+        if (ready == 0 || !FD_ISSET(listen_socket_, &read_set)) continue;
 
         sockaddr_in client_addr{};
         int client_addr_size = sizeof(client_addr);
         SOCKET client = accept(listen_socket_,
             reinterpret_cast<sockaddr*>(&client_addr), &client_addr_size);
-        if (client == INVALID_SOCKET) continue;
+        if (client == INVALID_SOCKET) {
+            const auto error = WSAGetLastError();
+            if (error == WSAEWOULDBLOCK || error == WSAECONNRESET) continue;
+            cast_diag::code("http", "accept", error, "wsa");
+            break;
+        }
 
         // Bound kernel-side buffering as well as the app ring. A receiver that
         // cannot drain within the live budget is disconnected rather than
@@ -196,9 +237,21 @@ void CastHttpServer::accept_loop() {
             reinterpret_cast<const char*>(&no_delay),
             sizeof(no_delay)));
 
-        remember_client(client);
-        std::lock_guard<std::mutex> lock(clients_mutex_);
-        client_threads_.emplace_back(&CastHttpServer::client_loop, this, client);
+        try {
+            remember_client(client);
+            std::lock_guard<std::mutex> lock(clients_mutex_);
+            client_threads_.emplace_back([this, client] {
+                try { client_loop(client); }
+                catch (...) {
+                    forget_client(client);
+                    closesocket(client);
+                }
+            });
+        } catch (...) {
+            forget_client(client);
+            closesocket(client);
+            throw;
+        }
     }
 }
 
@@ -303,13 +356,7 @@ void CastHttpServer::forget_client(SOCKET client) {
 }
 
 void CastHttpServer::close_active_clients() {
-    std::vector<SOCKET> sockets;
-    {
-        std::lock_guard<std::mutex> lock(clients_mutex_);
-        sockets.swap(active_clients_);
-    }
-    for (auto socket : sockets) {
-        shutdown(socket, SD_BOTH);
-        closesocket(socket);
-    }
+    // Wake blocked reads. Each client thread owns its closesocket.
+    std::lock_guard<std::mutex> lock(clients_mutex_);
+    for (auto socket : active_clients_) shutdown(socket, SD_BOTH);
 }

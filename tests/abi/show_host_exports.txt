@@ -1,4 +1,4 @@
-# Exported C ABI of show_host (49 symbols).
+# Exported C ABI of show_host (52 symbols).
 # Regenerate with: tools/show_host_abi.ps1 -Dll <dll> -Baseline <file> -Update
 # The Flutter FFI contract must stay stable across internal refactors.
 show_host_create
@@ -31,10 +31,11 @@ show_host_prepare_next
 show_host_read_cast_pipeline_trace
 show_host_release_stage_texture_frame
 show_host_seek
+show_host_set_audience_hud_state
 show_host_set_audio_clock_offset
 show_host_set_audio_track
-show_host_set_audience_hud_state
 show_host_set_buffering_hud
+show_host_set_cast_operation
 show_host_set_cast_pipeline_trace_enabled
 show_host_set_idle_background_image
 show_host_set_key_semitones
@@ -51,3 +52,4 @@ show_host_stage_texture_source_set_frame_callback
 show_host_start_cast_stream
 show_host_stop
 show_host_stop_cast_stream
+show_host_try_stop_cast_stream

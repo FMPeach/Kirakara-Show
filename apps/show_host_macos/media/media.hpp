@@ -27,12 +27,15 @@ public:
     void set_volume(int percent);
     void set_key(int semitones);
     bool set_track(int index);
+#ifndef KIRAKARA_BUILD_IOS_HOST
     void set_casting(bool enabled);
     void read_cast_audio(float* stereo, unsigned frames);
+#endif
 
     double position() const;
     double duration() const;
     bool ended() const;
+    bool failed() const;
     bool buffering() const;
     unsigned width() const;
     unsigned height() const;

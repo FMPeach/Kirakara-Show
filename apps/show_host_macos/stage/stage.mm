@@ -127,9 +127,29 @@ struct Stage::Impl {
     id<MTLDevice> device{nil};
     id<MTLCommandQueue> command_queue{nil};
     sk_cfp<CVMetalTextureCacheRef> texture_cache;
-    sk_cfp<CVPixelBufferPoolRef> pixel_buffer_pool;
-    std::uint32_t pool_width{};
-    std::uint32_t pool_height{};
+    struct BufferPool {
+        sk_cfp<CVPixelBufferPoolRef> pool;
+        std::uint32_t width{};
+        std::uint32_t height{};
+    };
+    BufferPool pools[2];
+    unsigned recent_pool{};
+    struct StaticFrame {
+        sk_cfp<CVPixelBufferRef> source;
+        sk_cfp<CVPixelBufferRef> output;
+        double time{};
+        host::HudLayers layers;
+
+        bool matches(const Frame& frame, const host::HudLayers& hud) const {
+            return output && source.get() == frame.video && time == frame.time &&
+                CVPixelBufferGetWidth(output.get()) == frame.width &&
+                CVPixelBufferGetHeight(output.get()) == frame.height &&
+                layers.card.same_pixels(hud.card) && layers.action.same_pixels(hud.action) &&
+                layers.announcement.same_pixels(hud.announcement);
+        }
+    };
+    StaticFrame preview_cache;
+    StaticFrame audience_cache;
     sk_sp<GrDirectContext> gr_context;
 
     ~Impl() {
@@ -140,11 +160,15 @@ struct Stage::Impl {
             hud_action_renderer.reset();
             announcement_renderer.reset();
             if (gr_context) {
+#if TARGET_OS_IOS
+                gr_context->abandonContext();
+#else
                 gr_context->flushAndSubmit(GrSyncCpu::kYes);
                 gr_context->releaseResourcesAndAbandonContext();
+#endif
                 gr_context.reset();
             }
-            pixel_buffer_pool.reset();
+            for (auto& entry : pools) entry.pool.reset();
             if (texture_cache) {
                 CVMetalTextureCacheFlush(texture_cache.get(), 0);
                 texture_cache.reset();
@@ -214,15 +238,13 @@ struct Stage::Impl {
         return true;
     }
 
-    bool ensure_pool(std::uint32_t width, std::uint32_t height) {
-        if (pixel_buffer_pool && pool_width == width && pool_height == height) {
-            return true;
-        }
-        pixel_buffer_pool.reset();
-        pool_width = 0;
-        pool_height = 0;
-        if (texture_cache) {
-            CVMetalTextureCacheFlush(texture_cache.get(), 0);
+    CVPixelBufferPoolRef ensure_pool(std::uint32_t width, std::uint32_t height) {
+        for (unsigned i = 0; i < std::size(pools); ++i) {
+            const auto& entry = pools[i];
+            if (entry.width == width && entry.height == height) {
+                recent_pool = i;
+                return entry.pool.get();
+            }
         }
 
         NSDictionary* pool_attrs = @{
@@ -242,15 +264,20 @@ struct Stage::Impl {
             (__bridge CFDictionaryRef)buffer_attrs,
             &raw_pool);
         if (status != kCVReturnSuccess || !raw_pool) {
-            return false;
+            return nullptr;
         }
-        pixel_buffer_pool.reset(raw_pool);
-        pool_width = width;
-        pool_height = height;
-        return true;
+        recent_pool = 1 - recent_pool;
+        auto& entry = pools[recent_pool];
+        if (entry.pool) CVMetalTextureCacheFlush(texture_cache.get(), 0);
+        entry.pool.reset(raw_pool);
+        entry.width = width;
+        entry.height = height;
+        return entry.pool.get();
     }
 
     bool load(const std::string& lyric) {
+        preview_cache = {};
+        audience_cache = {};
         if (lyric.empty()) {
             document = {};
             app_config = default_app_config();
@@ -415,6 +442,12 @@ struct Stage::Impl {
             }
             const auto width = static_cast<std::uint32_t>(frame.width);
             const auto height = static_cast<std::uint32_t>(frame.height);
+            const auto hud_layers = frame.audience ? build_hud_layers(frame, width, height) : host::HudLayers{};
+            auto& cache = frame.audience ? audience_cache : preview_cache;
+            if (frame.static_program && cache.matches(frame, hud_layers)) {
+                return CVPixelBufferRetain(cache.output.get());
+            }
+            cache = {};
             sk_cfp<CVMetalTextureRef> src_cv_tex;
             sk_sp<SkImage> video_image;
             std::uint32_t video_w = 0;
@@ -426,14 +459,15 @@ struct Stage::Impl {
                 }
             }
 
-            if (!ensure_pool(width, height)) {
+            const auto pool = ensure_pool(width, height);
+            if (!pool) {
                 return nullptr;
             }
 
             CVPixelBufferRef raw_output = nullptr;
             if (CVPixelBufferPoolCreatePixelBuffer(
                     kCFAllocatorDefault,
-                    pixel_buffer_pool.get(),
+                    pool,
                     &raw_output) != kCVReturnSuccess || !raw_output) {
                 return nullptr;
             }
@@ -509,9 +543,7 @@ struct Stage::Impl {
                 }
             }
 
-            host::HudLayers hud_layers;
             if (frame.audience) {
-                hud_layers = build_hud_layers(frame, width, height);
                 canvas->resetMatrix();
                 if (!host::draw_hud_below_program(canvas, hud_layers)) {
                     return nullptr;
@@ -559,6 +591,12 @@ struct Stage::Impl {
             src_cv_tex.reset();
             dst_cv_tex.reset();
             CVMetalTextureCacheFlush(texture_cache.get(), 0);
+            if (frame.static_program) {
+                cache.source.retain(frame.video);
+                cache.output.retain(output_buffer.get());
+                cache.time = frame.time;
+                cache.layers = hud_layers;
+            }
             return output_buffer.release();
         }
     }

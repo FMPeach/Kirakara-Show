@@ -3,7 +3,7 @@
 #include "signalsmith-stretch.h"
 
 #import <AVFoundation/AVFoundation.h>
-#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudioTypes/CoreAudioTypes.h>
 #import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -13,7 +13,6 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -21,10 +20,14 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifndef KIRAKARA_BUILD_IOS_HOST
+#include <array>
+#include <mutex>
+#endif
 
 namespace kirakara::show::macos {
 namespace {
@@ -49,6 +52,7 @@ struct CallbackState {
     std::atomic<bool> video_ended{false};
     std::atomic<bool> audio_ended{false};
     std::atomic<bool> secondary_audio_ended{false};
+    std::atomic<bool> failed[3]{};
     std::atomic<bool> video_drift_seek_in_flight{false};
     std::atomic<std::uint64_t> seek_generation{0};
     std::atomic<std::uint64_t> completed_video_seek_generation{0};
@@ -63,6 +67,7 @@ struct JointStart {
     CMTime scheduled{kCMTimeInvalid};
 };
 
+#ifndef KIRAKARA_BUILD_IOS_HOST
 struct CastSamples {
     static constexpr int rate = 48000;
     struct Sample {
@@ -122,9 +127,12 @@ struct CastSamples {
         }
     }
 };
+#endif
 
 struct AudioTapSharedState {
+#ifndef KIRAKARA_BUILD_IOS_HOST
     CastSamples cast;
+#endif
     std::atomic<int> key{};
     std::atomic<int> active_track{kTrackVocal};
     std::atomic<std::uint64_t> reset_generation{0};
@@ -375,9 +383,11 @@ void tap_process(MTAudioProcessingTapRef tap, CMItemCount requested,
         zero_buffer_list(buffers, *frames, ctx->format);
     }
     ctx->was_active = active;
+#ifndef KIRAKARA_BUILD_IOS_HOST
     if (active && ctx->capacity >= *frames) {
         ctx->shared->cast.capture(*buffers, *frames, ctx->format, range.start);
     }
+#endif
 }
 
 AVMutableAudioMixInputParameters* make_tap_input_params(
@@ -573,6 +583,7 @@ PreparedAsset prepare_asset(const std::string& path,
 - (instancetype)initWithState:(std::shared_ptr<kirakara::show::macos::CallbackState>)state
                          kind:(int)kind;
 - (void)handleDidPlayToEnd:(NSNotification*)notification;
+- (void)handleFailure:(NSNotification*)notification;
 @end
 
 @implementation KirakaraMediaItemObserver
@@ -585,6 +596,10 @@ PreparedAsset prepare_asset(const std::string& path,
         _kind = kind;
     }
     return self;
+}
+
+- (void)handleFailure:(NSNotification*)notification {
+    if (_state && _state->active.load()) _state->failed[_kind].store(true);
 }
 
 - (void)handleDidPlayToEnd:(NSNotification*)notification {
@@ -826,7 +841,10 @@ struct Media::Impl {
     }
 
     void apply_volume_and_mute() {
-        const float gain = tap_state->cast.enabled ? 0.0f : volume_percent / 100.0f;
+        float gain = volume_percent / 100.0f;
+#ifndef KIRAKARA_BUILD_IOS_HOST
+        if (tap_state->cast.enabled) gain = 0.0f;
+#endif
         if (has_separate_audio) {
             if (video_player) {
                 video_player.muted = YES;
@@ -860,6 +878,10 @@ struct Media::Impl {
         [[NSNotificationCenter defaultCenter] addObserver:slot
                                                  selector:@selector(handleDidPlayToEnd:)
                                                      name:AVPlayerItemDidPlayToEndTimeNotification
+                                                   object:item];
+        [[NSNotificationCenter defaultCenter] addObserver:slot
+                                                 selector:@selector(handleFailure:)
+                                                     name:AVPlayerItemFailedToPlayToEndTimeNotification
                                                    object:item];
     }
 
@@ -1641,13 +1663,18 @@ struct Media::Impl {
         }
     }
 
+    bool failed() const {
+        if (!loaded || !callback_state) return false;
+        const auto audio = active_separate_audio_item();
+        return video_player.status == AVPlayerStatusFailed || video_item.status == AVPlayerItemStatusFailed ||
+            callback_state->failed[0].load() || (audio && (
+                active_separate_audio_player().status == AVPlayerStatusFailed ||
+                audio.status == AVPlayerItemStatusFailed ||
+                callback_state->failed[audio == secondary_audio_item ? 2 : 1].load()));
+    }
+
     bool ended() const {
         if (!loaded || !callback_state) return false;
-        if ((needs_joint_start() || joint_start) &&
-            (video_item.status == AVPlayerItemStatusFailed ||
-             active_separate_audio_item().status == AVPlayerItemStatusFailed)) {
-            return true;
-        }
         if (is_master_seek_in_flight()) return false;
         if (using_video_master()) {
             return callback_state->video_ended.load(std::memory_order_acquire);
@@ -1660,7 +1687,7 @@ struct Media::Impl {
 
     bool buffering() {
         @autoreleasepool {
-            if (!loaded || !wants_playing || ended()) return false;
+            if (!loaded || !wants_playing || failed() || ended()) return false;
             sync_players();
             AVPlayer* master_player = using_video_master() ? video_player : active_separate_audio_player();
             AVPlayerItem* master_item = using_video_master() ? video_item : active_separate_audio_item();
@@ -1784,10 +1811,13 @@ void Media::pause() {
 
 void Media::seek(double seconds) {
     if (!impl_) return;
+#ifndef KIRAKARA_BUILD_IOS_HOST
     impl_->tap_state->cast.reset();
+#endif
     impl_->seek(seconds);
 }
 
+#ifndef KIRAKARA_BUILD_IOS_HOST
 void Media::set_casting(bool enabled) {
     if (!impl_) return;
     auto& samples = impl_->tap_state->cast;
@@ -1800,6 +1830,7 @@ void Media::read_cast_audio(float* stereo, unsigned frames) {
     if (!impl_ || !impl_->wants_playing || impl_->is_master_seek_in_flight() || buffering()) return;
     impl_->tap_state->cast.read(position(), impl_->volume_percent / 100.0f, stereo, frames);
 }
+#endif
 
 void Media::set_volume(int percent) {
     if (impl_) impl_->set_volume(percent);
@@ -1822,7 +1853,11 @@ double Media::duration() const {
 }
 
 bool Media::ended() const {
-    return impl_ ? impl_->ended() : false;
+    return impl_ && (impl_->failed() || impl_->ended());
+}
+
+bool Media::failed() const {
+    return impl_ && impl_->failed();
 }
 
 bool Media::buffering() const {

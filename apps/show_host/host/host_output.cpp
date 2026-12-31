@@ -41,6 +41,7 @@ void rollback_cast_start(
         ShowHost& host,
         double restore_position,
         bool restore_playing) {
+    cast_diag::event("host", "rollback");
     static_cast<void>(stop_cast_pipeline(host.cast));
     host.output_transition.cast_video_source_active.store(
         false, std::memory_order_release);
@@ -63,6 +64,7 @@ void rollback_cast_start(
         }
     }
     apply_stage_layout(host);
+    cast_diag::event("host", "rollback", "ok");
 }
 
 }  // namespace
@@ -73,31 +75,39 @@ bool handle_start_cast_stream(ShowHost& host, std::uint16_t port) {
         host.playback.state.load() == SHOW_STATE_PLAYING;
     if (!host.output_transition.stage_output_lease.try_acquire(
             StageOutputMode::ts_stream)) {
+        cast_diag::event("host", "lease", "fail");
         return false;
     }
+    host.cast.journal.window = host.window;
+    ++host.cast.journal.serial;
 
-    // Cast and native display profiles are mutually exclusive. Release every
-    // retained native lease before rebuilding the common frame pool.
-    release_unified_native_stage_frames(host);
-    host.native_stage.stage_video_decoder.suspend();
-    suspend_native_stage_standby_video(host, true);
-    host.cast.program = cast_program_bindings(host);
-    publish_current_cast_program(host);
-    if (!start_cast_pipeline(host.cast, port)) {
-        rollback_cast_start(host, takeover_position, takeover_playing);
-        return false;
+    // Until prepare succeeds the Cast clock has no valid restore position.
+    // Exceptions must take the same rollback path as rejected startup.
+    bool prepared{};
+    try {
+        release_unified_native_stage_frames(host);
+        host.native_stage.stage_video_decoder.suspend();
+        suspend_native_stage_standby_video(host, true);
+        host.cast.program = cast_program_bindings(host);
+        publish_current_cast_program(host);
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+        if (cast_diag::inject("prepare")) throw 1;
+#endif
+        if (start_cast_pipeline(host.cast, port)) {
+            if (host.playback.audio->set_local_output_enabled(false)) {
+                const bool prime_current_video = takeover_playing
+                    && host.playback.current_media.loaded
+                    && !host.playback.current_media.video.empty();
+                prepared = prepare_cast_pipeline(
+                    host.cast, takeover_position, prime_current_video);
+            } else {
+                cast_diag::event("host", "audioGate", "fail");
+            }
+        }
+    } catch (...) {
+        cast_diag::event("host", "start", "exception");
     }
-    if (!host.playback.audio->set_local_output_enabled(false)) {
-        log_line("cast stream: failed to close local audio output gate");
-        rollback_cast_start(host, takeover_position, takeover_playing);
-        return false;
-    }
-
-    const bool prime_current_video = takeover_playing
-        && host.playback.current_media.loaded
-        && !host.playback.current_media.video.empty();
-    if (!prepare_cast_pipeline(
-            host.cast, takeover_position, prime_current_video)) {
+    if (!prepared) {
         rollback_cast_start(host, takeover_position, takeover_playing);
         return false;
     }
@@ -135,6 +145,7 @@ void handle_stop_cast_stream(ShowHost& host) {
     // the idempotent contract: without the TS lease there is no Cast clock to
     // restore, and touching it would rewind normal playback to zero.
     if (!has_ts_stage_output(host)) return;
+    ++host.cast.journal.serial;
 
     const auto restore_state = host.playback.state.load();
     bool restore_native_program_clock =

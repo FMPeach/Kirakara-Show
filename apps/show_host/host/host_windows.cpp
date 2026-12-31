@@ -269,12 +269,43 @@ LRESULT CALLBACK stage_proc(
             PostMessageW(host->window, kHostIdleStageRefreshMessage, 0, 0);
         }
         return 0;
-    case kHostStartCastStreamMessage:
-        return host && handle_start_cast_stream(
-            *host, static_cast<std::uint16_t>(wparam)) ? TRUE : FALSE;
+    case kHostStartCastStreamMessage: {
+        if (!host) return FALSE;
+        auto& journal = host->cast.journal;
+        cast_diag::Scope trace(&journal);
+        cast_diag::event("host", "build", "info", __DATE__ " " __TIME__);
+        cast_diag::event("host", "start");
+        try {
+            const bool ok = handle_start_cast_stream(*host, static_cast<std::uint16_t>(wparam));
+            cast_diag::event("host", "start", ok ? "ok" : "fail");
+            return ok ? TRUE : FALSE;
+        } catch (...) {
+            cast_diag::event("host", "start", "exception");
+            try { handle_stop_cast_stream(*host); } catch (...) {
+                cast_diag::event("host", "rollback", "exception");
+            }
+            return FALSE;
+        }
+    }
+    case cast_diag::transport_failed:
+        if (!host || wparam != host->cast.journal.serial.load()) return 0;
+        [[fallthrough]];
     case kHostStopCastStreamMessage:
-        if (host) handle_stop_cast_stream(*host);
-        return 0;
+        if (host) {
+            cast_diag::Scope trace(&host->cast.journal);
+            cast_diag::event("host", "stop");
+            try {
+#ifdef KIRAKARA_TEST_CAST_FAILURES
+                if (cast_diag::inject("stop")) throw 1;
+#endif
+                handle_stop_cast_stream(*host);
+                cast_diag::event("host", "stop", "ok");
+                return TRUE;
+            } catch (...) {
+                cast_diag::event("host", "stop", "exception");
+            }
+        }
+        return FALSE;
     case kCastMediaEndedMessage:
         if (host) with_cast_worker_fenced(*host, [&] {
             const auto revision = host->playback.video_timeline_revision.load(

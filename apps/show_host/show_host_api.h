@@ -569,6 +569,13 @@ SHOW_HOST_API bool show_host_is_buffering(ShowHostHandle handle);
 SHOW_HOST_API uint32_t show_host_get_width(ShowHostHandle handle);
 SHOW_HOST_API uint32_t show_host_get_height(ShowHostHandle handle);
 
+#ifdef _WIN32
+/// Associate subsequent Windows Cast diagnostics with an App operation. Zero disables recording.
+SHOW_HOST_API void show_host_set_cast_operation(ShowHostHandle handle, uint64_t operation);
+/// Checked variant of stop. Stopping an idle host succeeds.
+SHOW_HOST_API bool show_host_try_stop_cast_stream(ShowHostHandle handle);
+#endif
+
 /// Start the native MPEG-TS Stage stream. Hardware H.264 consumes the composed
 /// D3D11 texture directly; the system software fallback reads back only the
 /// converted NV12 frame. Neither path captures an HWND. Pass 0 to select a

@@ -2,6 +2,7 @@
 
 #include "cast_nv12_surface_pool.h"
 #include "cast_pipeline_diagnostics.h"
+#include "cast_journal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -81,6 +82,10 @@ public:
 
     bool try_pop(QueuedMftEvent& event) {
         std::lock_guard lock(mutex_);
+        if (std::exchange(callback_failed_, false)) {
+            event = {MEUnknown, E_UNEXPECTED};
+            return true;
+        }
         if (events_.empty()) return false;
         event = events_.front();
         events_.pop_front();
@@ -91,15 +96,15 @@ public:
     bool wait_until(const std::chrono::time_point<Clock, Duration>& deadline) {
         std::unique_lock lock(mutex_);
         return ready_.wait_until(lock, deadline, [&] {
-            return stopping_ || !events_.empty();
-        }) && !events_.empty();
+            return stopping_ || callback_failed_ || !events_.empty();
+        }) && (callback_failed_ || !events_.empty());
     }
 
     bool wait_for(std::chrono::milliseconds duration) {
         std::unique_lock lock(mutex_);
         return ready_.wait_for(lock, duration, [&] {
-            return stopping_ || !events_.empty();
-        }) && !events_.empty();
+            return stopping_ || callback_failed_ || !events_.empty();
+        }) && (callback_failed_ || !events_.empty());
     }
 
     STDMETHODIMP QueryInterface(REFIID iid, void** value) override {
@@ -128,7 +133,7 @@ public:
         return E_NOTIMPL;
     }
 
-    STDMETHODIMP Invoke(IMFAsyncResult* result) override {
+    STDMETHODIMP Invoke(IMFAsyncResult* result) override try {
         IMFMediaEvent* event{};
         auto status = generator_
             ? generator_->EndGetEvent(result, &event) : E_POINTER;
@@ -159,6 +164,11 @@ public:
             }
         }
         return S_OK;
+    } catch (...) {
+        std::lock_guard lock(mutex_);
+        callback_failed_ = true;
+        ready_.notify_all();
+        return E_FAIL;
     }
 
 private:
@@ -169,7 +179,7 @@ private:
     std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<QueuedMftEvent> events_;
-    bool stopping_{};
+    bool stopping_{}, callback_failed_{};
 };
 
 bool valid_config(const MfD3D11H264EncoderConfig& config) {
@@ -551,6 +561,9 @@ HRESULT consume_encoded_output(
     hr = encoder->ProcessOutput(0, 1, &output, &status);
     static_cast<void>(status);
     if (FAILED(hr)) {
+        if (hr != MF_E_TRANSFORM_NEED_MORE_INPUT && hr != MF_E_TRANSFORM_STREAM_CHANGE) {
+            cast_diag::code("h264", "ProcessOutput", hr);
+        }
         release(output.pEvents);
         if (output.pSample != caller_sample) release(output.pSample);
         return hr;
@@ -571,8 +584,11 @@ HRESULT consume_encoded_output(
         UINT32 clean{};
         const bool keyframe = SUCCEEDED(output.pSample->GetUINT32(
             MFSampleExtension_CleanPoint, &clean)) && clean != 0;
-        consumer(data, static_cast<std::size_t>(byte_count),
-            pts90k, keyframe);
+        try { consumer(data, static_cast<std::size_t>(byte_count), pts90k, keyframe); }
+        catch (...) {
+            cast_diag::event("h264", "output", "exception");
+            hr = E_UNEXPECTED;
+        }
     }
     if (data) contiguous->Unlock();
     release(contiguous);
@@ -622,6 +638,7 @@ struct MfD3D11H264Encoder::Impl {
     bool startup_retained_async{};
     bool running{};
     bool first_input{true};
+    bool first_output{true};
     MfH264EncoderBackend active_backend{MfH264EncoderBackend::none};
     MfH264ForceKeyframeSupport keyframe_support{
         MfH264ForceKeyframeSupport::unknown};
@@ -783,7 +800,10 @@ struct MfD3D11H264Encoder::Impl {
         clear_pending_locked();
         clear_conversion_cache_locked();
         try {
-            worker = std::thread([this] { worker_main(); });
+            first_output = true;
+            worker = std::thread([this, trace = cast_diag::current] {
+                cast_diag::encoderThread(trace, *this, "h264", [this] { worker_main(); });
+            });
         } catch (...) {
             release(device);
             converter.reset();
@@ -1188,6 +1208,7 @@ struct MfD3D11H264Encoder::Impl {
             MFMediaType_Video, MFVideoFormat_H264};
         IMFActivate** activations{};
         UINT32 activation_count{};
+        cast_diag::event("h264", "MFTEnumEx");
         auto hr = MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
             MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -1195,18 +1216,17 @@ struct MfD3D11H264Encoder::Impl {
             &output_info,
             &activations,
             &activation_count);
+        cast_diag::result("h264", "MFTEnumEx", hr);
         if (FAILED(hr)) return false;
 
         for (UINT32 i = 0; i < activation_count && !*encoder; ++i) {
             IMFTransform* candidate{};
-            hr = activations[i]->ActivateObject(IID_PPV_ARGS(&candidate));
+            hr = activate(activations[i], &candidate);
             IMFMediaEventGenerator* candidate_events{};
-            if (SUCCEEDED(hr) && configure_hardware_transform(
-                    candidate,
-                    device_manager,
-                    config,
-                    !readback_input,
-                    &candidate_events)) {
+            if (SUCCEEDED(hr) && configure([&] {
+                    return configure_hardware_transform(candidate, device_manager,
+                        config, !readback_input, &candidate_events);
+                })) {
                 *encoder = candidate;
                 *event_generator = candidate_events;
                 *uses_readback_input = readback_input;
@@ -1222,6 +1242,28 @@ struct MfD3D11H264Encoder::Impl {
         return *encoder && *event_generator;
     }
 
+    template<class Configure>
+    static bool configure(Configure run) {
+        cast_diag::event("h264", "configure");
+        const bool ok = run();
+        cast_diag::event("h264", "configure", ok ? "ok" : "fail");
+        return ok;
+    }
+
+    static HRESULT activate(IMFActivate* mft, IMFTransform** target) {
+        wchar_t name[128]{};
+        if (cast_diag::current && cast_diag::current->operation.load() &&
+            SUCCEEDED(mft->GetString(MFT_FRIENDLY_NAME_Attribute, name, 128, nullptr))) {
+            cast_diag::name("h264", "mft", name);
+        } else {
+            cast_diag::event("h264", "mft", "info");
+        }
+        cast_diag::event("h264", "activate");
+        const auto hr = mft->ActivateObject(IID_PPV_ARGS(target));
+        cast_diag::result("h264", "activate", hr);
+        return hr;
+    }
+
     bool activate_software_encoder(IMFTransform** encoder) {
         if (!encoder) return false;
         *encoder = nullptr;
@@ -1231,6 +1273,7 @@ struct MfD3D11H264Encoder::Impl {
             MFMediaType_Video, MFVideoFormat_H264};
         IMFActivate** activations{};
         UINT32 activation_count{};
+        cast_diag::event("h264", "MFTEnumEx");
         auto hr = MFTEnumEx(
             MFT_CATEGORY_VIDEO_ENCODER,
             MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -1238,13 +1281,15 @@ struct MfD3D11H264Encoder::Impl {
             &output_info,
             &activations,
             &activation_count);
+        cast_diag::result("h264", "MFTEnumEx", hr);
         if (FAILED(hr)) return false;
 
         for (UINT32 i = 0; i < activation_count && !*encoder; ++i) {
             IMFTransform* candidate{};
-            hr = activations[i]->ActivateObject(IID_PPV_ARGS(&candidate));
-            if (SUCCEEDED(hr)
-                    && configure_software_transform(candidate, config)) {
+            hr = activate(activations[i], &candidate);
+            if (SUCCEEDED(hr) && configure([&] {
+                    return configure_software_transform(candidate, config);
+                })) {
                 *encoder = candidate;
             } else {
                 release(candidate);
@@ -1262,6 +1307,7 @@ struct MfD3D11H264Encoder::Impl {
             std::size_t size,
             std::int64_t pts90k,
             bool keyframe) {
+        if (std::exchange(first_output, false)) cast_diag::event("h264", "output", "ok");
         OutputCallback callback;
         {
             std::lock_guard lock(mutex);
@@ -1327,6 +1373,17 @@ struct MfD3D11H264Encoder::Impl {
         HRESULT hr = S_OK;
         ID3D11Texture2D* startup_texture{};
         std::shared_ptr<void> startup_retention;
+        try {
+        bool trace_input = true;
+        auto process_input = [&](IMFSample* sample) {
+            if (trace_input) cast_diag::event("h264", "input");
+            const auto status = encoder->ProcessInput(0, sample, 0);
+            if (trace_input || (FAILED(status) && status != MF_E_NOTACCEPTING))
+                cast_diag::result("h264", "input", status);
+            if (trace_input && SUCCEEDED(status)) cast_diag::event("h264", "output");
+            trace_input = false;
+            return status;
+        };
         {
             std::lock_guard lock(mutex);
             startup_texture = std::exchange(startup_nv12_texture, nullptr);
@@ -1337,11 +1394,14 @@ struct MfD3D11H264Encoder::Impl {
             const bool force_hardware_readback = config.preference
                 == MfH264EncoderPreference::hardware_readback_only;
             UINT reset_token{};
-            const auto manager_result = MFCreateDXGIDeviceManager(
+            cast_diag::event("h264", "manager");
+            auto manager_result = MFCreateDXGIDeviceManager(
                 &reset_token, &device_manager);
+            if (SUCCEEDED(manager_result)) {
+                manager_result = device_manager->ResetDevice(device, reset_token);
+            }
+            cast_diag::result("h264", "manager", manager_result);
             if (SUCCEEDED(manager_result)
-                    && SUCCEEDED(device_manager->ResetDevice(
-                        device, reset_token))
                     && activate_hardware_encoder(
                         device_manager,
                         force_hardware_readback,
@@ -1490,7 +1550,7 @@ struct MfD3D11H264Encoder::Impl {
             }
             if (SUCCEEDED(hr) && !startup_sample) hr = E_FAIL;
             if (SUCCEEDED(hr)) {
-                hr = encoder->ProcessInput(0, startup_sample, 0);
+                hr = process_input(startup_sample);
             }
             release(startup_sample);
             retained_startup_sample_async = SUCCEEDED(hr) && released
@@ -1596,7 +1656,7 @@ struct MfD3D11H264Encoder::Impl {
                     }
                     const auto diagnostic_flags =
                         prepare_input_diagnostic_flags(next, codec_api);
-                    hr = encoder->ProcessInput(0, sample, 0);
+                    hr = process_input(sample);
                     release(sample);
                     if (SUCCEEDED(hr)) {
                         if (diagnostics) {
@@ -1651,7 +1711,7 @@ struct MfD3D11H264Encoder::Impl {
 
                 auto diagnostic_flags =
                     prepare_input_diagnostic_flags(next, codec_api);
-                auto input_result = encoder->ProcessInput(0, sample, 0);
+                auto input_result = process_input(sample);
                 if (input_result == MF_E_NOTACCEPTING) {
                     hr = drain_software_output(encoder, output_sample);
                     if (SUCCEEDED(hr)) {
@@ -1683,6 +1743,12 @@ struct MfD3D11H264Encoder::Impl {
             }
         }
 
+        if (FAILED(hr)) cast_diag::code("h264", "thread", hr);
+        } catch (...) {
+            cast_diag::event("h264", "thread", "exception");
+            release(startup_texture);
+            startup_retention.reset();
+        }
         if (event_queue) event_queue->stop();
         if (encoder) {
             static_cast<void>(encoder->ProcessMessage(
@@ -1690,8 +1756,8 @@ struct MfD3D11H264Encoder::Impl {
             static_cast<void>(encoder->ProcessMessage(
                 MFT_MESSAGE_COMMAND_DRAIN, 0));
             if (selected_backend == MfH264EncoderBackend::software) {
-                static_cast<void>(drain_software_output(
-                    encoder, output_sample));
+                try { static_cast<void>(drain_software_output(encoder, output_sample)); }
+                catch (...) { cast_diag::event("h264", "stop", "exception"); }
             }
             static_cast<void>(encoder->ProcessMessage(
                 MFT_MESSAGE_NOTIFY_END_STREAMING, 0));

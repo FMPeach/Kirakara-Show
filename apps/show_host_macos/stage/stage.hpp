@@ -16,6 +16,7 @@ struct Frame {
     unsigned width{};
     unsigned height{};
     bool audience{};
+    bool static_program{};
     host::HudState hud;
     host::HudClockInput clock;
     host::HudActionEvent action;

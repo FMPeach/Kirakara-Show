@@ -37,6 +37,7 @@ if ($Target -eq 'windows-x64') {
   $tests = @('kirakara_show_tests', 'kirakara_show_song_title_tests',
     'kirakara_show_stage_frame_tests', 'kirakara_show_stage_overlay_tests',
     'kirakara_show_cast_program_clock_tests', 'kirakara_show_native_stage_program_clock_tests',
+    'kirakara_show_cast_encoder_thread_tests',
     'kirakara_show_font_request_tests', 'kirakara_show_font_resolver_tests',
     'kirakara_show_font_draw_tests', 'kirakara_show_small_text_bitmap_tests',
     'kirakara_show_lyric_renderer_tests',

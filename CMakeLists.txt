@@ -826,6 +826,27 @@ if(WIN32)
         PREFIX "lib"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+    if(KIRAKARA_BUILD_TESTS)
+        add_executable(kirakara_show_cast_encoder_thread_tests tests/cast_encoder_thread_tests.cpp)
+        target_compile_features(kirakara_show_cast_encoder_thread_tests PRIVATE cxx_std_20)
+        target_compile_definitions(kirakara_show_cast_encoder_thread_tests PRIVATE NOMINMAX)
+        target_link_libraries(kirakara_show_cast_encoder_thread_tests PRIVATE user32)
+        add_test(NAME kirakara_show_cast_encoder_thread_tests COMMAND kirakara_show_cast_encoder_thread_tests)
+        set_tests_properties(kirakara_show_cast_encoder_thread_tests PROPERTIES TIMEOUT 15)
+    endif()
+
+    option(KIRAKARA_TEST_CAST_FAILURES "Enable fault injection in a private Windows test DLL" OFF)
+    if(KIRAKARA_TEST_CAST_FAILURES AND KIRAKARA_BUILD_TESTS)
+        target_compile_definitions(show_host PRIVATE KIRAKARA_TEST_CAST_FAILURES)
+        add_executable(kirakara_show_cast_failure_tests tests/windows_cast_failure_tests.cpp)
+        target_link_libraries(kirakara_show_cast_failure_tests PRIVATE show_host)
+        target_compile_features(kirakara_show_cast_failure_tests PRIVATE cxx_std_20)
+        set_target_properties(kirakara_show_cast_failure_tests PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME kirakara_show_cast_failure_tests COMMAND kirakara_show_cast_failure_tests)
+        set_tests_properties(kirakara_show_cast_failure_tests PROPERTIES TIMEOUT 100)
+    endif()
+
     set(_show_distribution_notices "")
     foreach(_notice IN ITEMS LICENSE THIRD_PARTY_NOTICES.md
             third_party/signalsmith-stretch/LICENSE.txt
@@ -965,10 +986,8 @@ if(KIRAKARA_BUILD_SKIA)
         set(_kirakara_skia_platform_sources src/skia/platform/font_platform_macos.cpp)
         if(IOS)
             set(_kirakara_ui_framework UIKit)
-            set(_kirakara_audience apps/show_host_ios/audience.mm)
         else()
             set(_kirakara_ui_framework Cocoa)
-            set(_kirakara_audience apps/show_host_macos/stage/audience.mm)
             set(_kirakara_skia_platform_libs "-framework ApplicationServices")
         endif()
         list(APPEND _kirakara_skia_platform_libs
@@ -1075,24 +1094,32 @@ if(KIRAKARA_BUILD_SKIA)
             add_executable(kirakara_show_macos_demo apps/macos_demo/main.mm)
             target_link_libraries(kirakara_show_macos_demo PRIVATE kirakara_apple_render)
         endif()
-        if(IOS OR KIRAKARA_BUILD_MACOS_HOST)
+        if(IOS)
+            add_library(kirakara_host SHARED apps/show_host_ios/audience.mm)
+            target_compile_definitions(kirakara_host PRIVATE KIRAKARA_BUILD_IOS_HOST)
+        elseif(KIRAKARA_BUILD_MACOS_HOST)
             add_library(kirakara_host SHARED
                 apps/show_host/cast/aac_adts_packetizer.cpp
                 apps/show_host/cast/mpeg_ts_muxer.cpp
-                ${_kirakara_audience}
+                apps/show_host_macos/stage/audience.mm
                 apps/show_host_macos/cast/cast.mm
                 apps/show_host_macos/cast/cast_http.cpp
                 apps/show_host_macos/cast/cast_video.mm
+            )
+            target_link_libraries(kirakara_host PRIVATE
+                "-framework AudioToolbox" "-framework VideoToolbox")
+        endif()
+        if(TARGET kirakara_host)
+            target_sources(kirakara_host PRIVATE
                 apps/show_host_macos/host/host.mm
                 apps/show_host_macos/media/media.mm
                 apps/show_host_macos/stage/stage.mm)
             set_target_properties(kirakara_host PROPERTIES OUTPUT_NAME "show_host")
             target_include_directories(kirakara_host PRIVATE third_party third_party/signalsmith-stretch)
             target_link_libraries(kirakara_host PRIVATE kirakara_apple_render
-                "-framework AVFoundation" "-framework AudioToolbox"
+                "-framework AVFoundation"
                 "-framework CoreAudio" "-framework CoreMedia" "-framework CoreVideo"
-                "-framework Network" "-framework MediaToolbox" "-framework CoreImage"
-                "-framework VideoToolbox")
+                "-framework Network" "-framework MediaToolbox" "-framework CoreImage")
             if(IOS)
                 set_target_properties(kirakara_host PROPERTIES
                     FRAMEWORK TRUE OUTPUT_NAME KirakaraShow

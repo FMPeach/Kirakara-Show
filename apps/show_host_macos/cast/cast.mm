@@ -6,7 +6,9 @@
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -19,8 +21,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr unsigned kSampleRate = 48000;
 constexpr unsigned kPacketFrames = 1024;
-constexpr int64_t kPacketTicks = kPacketFrames * 90000 / kSampleRate;
-constexpr int64_t kVideoTicks = 90000 / 30;
+constexpr int64_t kTicksPerSecond = 90000;
+constexpr int64_t kPacketTicks = kPacketFrames * kTicksPerSecond / kSampleRate;
+constexpr unsigned kPreferredFps = TARGET_OS_OSX ? 60 : 30;
+constexpr unsigned kFallbackFps = 30;
 constexpr OSStatus kMorePcmNeeded = 'wait';
 
 struct Input {
@@ -44,6 +48,8 @@ struct Cast::Impl {
     CastHttp http;
     std::mutex mutex;
     MpegTsMuxer mux;
+    int64_t video_ticks{};
+    std::atomic<Clock::time_point> last_video_output{};
     CastVideo video;
     AudioConverterRef audio{};
     std::atomic<bool> running{};
@@ -53,6 +59,23 @@ struct Cast::Impl {
         running = false;
         if (worker.joinable()) worker.join();
         if (audio) AudioConverterDispose(audio);
+    }
+
+    bool prepare_video(unsigned fps) {
+        auto output = [this](std::vector<uint8_t> data, int64_t pts, bool keyframe) {
+            if constexpr (TARGET_OS_OSX) last_video_output = Clock::now();
+            std::lock_guard lock(mutex);
+            std::vector<uint8_t> packets;
+            mux.append_video_access_unit(data.data(), data.size(), pts, keyframe, packets);
+            http.publish(std::move(packets), keyframe);
+        };
+        if (!video.start(1920, 1080, fps, std::move(output))) {
+            NSLog(@"Kirakara Cast: H.264 initialization failed");
+            return false;
+        }
+        video_ticks = kTicksPerSecond / (video.frame_rate() ? video.frame_rate() : fps);
+        last_video_output = Clock::now();
+        return true;
     }
 
     bool prepare_audio() {
@@ -93,27 +116,55 @@ struct Cast::Impl {
 
     void run(const Render& render, const ReadAudio& read, const std::function<void()>& on_failure) {
         const auto start = Clock::now();
-        using Ticks = std::chrono::duration<int64_t, std::ratio<1, 90000>>;
+        using Ticks = std::chrono::duration<int64_t, std::ratio<1, kTicksPerSecond>>;
+        const auto elapsed = [start] {
+            return std::chrono::duration_cast<Ticks>(Clock::now() - start).count();
+        };
         int64_t next_video = 0;
         int64_t next_audio = 0;
         bool request_key = true;
+        auto encoding_since = start;
         while (running) {
             @autoreleasepool {
-                const auto now = std::chrono::duration_cast<Ticks>(Clock::now() - start).count();
-                if (now - next_audio > 9000) next_audio = now;
-                if (now >= next_audio) {
-                    if (!encode_audio(read, next_audio)) break;
+                const auto audio_now = elapsed();
+                if (audio_now - next_audio > kTicksPerSecond / 10) {
+                    next_audio = audio_now - audio_now % kPacketTicks;
+                }
+                bool audio_ok = true;
+                while (running && audio_ok && audio_now >= next_audio) {
+                    audio_ok = encode_audio(read, next_audio);
                     next_audio += kPacketTicks;
                 }
+                if (!audio_ok || !running) break;
+                const auto now = elapsed();
                 if (now >= next_video) {
-                    next_video = now - now % kVideoTicks;
-                    if (auto pixels = render()) {
+                    next_video += (now - next_video) / video_ticks * video_ticks;
+                    auto pixels = render();
+                    const bool rendered = pixels != nullptr;
+                    if (pixels) {
                         request_key = !video.encode(pixels, next_video, request_key);
                         CVPixelBufferRelease(pixels);
                     }
-                    next_video += kVideoTicks;
+                    if constexpr (TARGET_OS_OSX) {
+                        const auto current = Clock::now();
+                        const auto last_output = last_video_output.load();
+                        if (!rendered) {
+                            encoding_since = current;
+                            request_key = true;
+                        }
+                        if (current - last_output >= std::chrono::seconds(5)) {
+                            NSLog(@"Kirakara Cast: no video output for 5 seconds");
+                            break;
+                        }
+                        if (current - std::max(encoding_since, last_output) >= std::chrono::seconds(1)) {
+                            NSLog(@"Kirakara Cast: H.264 output stalled");
+                            if (!running || video.using_software() || !prepare_video(kFallbackFps)) break;
+                            request_key = true;
+                        }
+                    }
+                    next_video += video_ticks;
                 }
-                std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(
+                std::this_thread::sleep_until(start + std::chrono::ceil<Clock::duration>(
                     Ticks(std::min(next_audio, next_video))));
             }
         }
@@ -127,17 +178,17 @@ Cast::~Cast() = default;
 
 bool Cast::start(uint16_t port, Render render, ReadAudio read, std::function<void()> on_failure) {
     auto* state = impl_.get();
-    auto output = [state](std::vector<uint8_t> data, int64_t pts, bool keyframe) {
-        std::lock_guard lock(state->mutex);
-        std::vector<uint8_t> packets;
-        state->mux.append_video_access_unit(data.data(), data.size(), pts, keyframe, packets);
-        state->http.publish(std::move(packets), keyframe);
-    };
-    if (!state->prepare_audio() || !state->video.start(1920, 1080, 30, output) ||
+    if (!state->prepare_audio() || !state->prepare_video(kPreferredFps) ||
         !state->http.start(port)) return false;
     state->running = true;
-    state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read),
-                                std::move(on_failure));
+    try {
+        state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read),
+                                    std::move(on_failure));
+    } catch (...) {
+        state->running = false;
+        state->http.stop();
+        return false;
+    }
     return true;
 }
 
