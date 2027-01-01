@@ -231,9 +231,7 @@ VideoBuffer Video::prepare(int64_t positionUs, LookAhead ahead) {
 }
 
 void Video::present(int64_t positionUs, bool first, bool frozen) {
-    int due = 0;
-    while (due < count_ && queue_[due].pts <= positionUs) ++due;
-    if (!due && first && count_) due = 1;
+    int due = videoFramesDue(queue_, count_, positionUs, first);
     // Keep the last due picture queued for resume. Discard older pictures
     // without submitting them to the texture currently visible on the TV.
     if (due) {

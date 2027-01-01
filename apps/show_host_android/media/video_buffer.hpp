@@ -102,4 +102,14 @@ struct VideoBuffer {
     }
 };
 
+template <class Frame>
+int videoFramesDue(const Frame* frames, int count, int64_t positionUs, bool first) {
+    // Match Windows picture selection and Android decoded coverage. Timestamp
+    // rounding within 1/240 s must not postpone a picture by a whole render tick.
+    const auto limit = positionUs + VideoBuffer::toleranceUs;
+    int due = 0;
+    while (due < count && frames[due].pts <= limit) ++due;
+    return !due && first && count ? 1 : due;
+}
+
 } // namespace kirakara::show::android

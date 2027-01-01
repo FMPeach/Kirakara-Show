@@ -1,5 +1,6 @@
 #include "../apps/show_host_android/media/video_buffer.hpp"
 #include "../apps/show_host_android/media/cast_decode_health.hpp"
+#include "../apps/show_host_android/cast/cast_timing.hpp"
 
 #include "../apps/show_host/stage/native_stage_program_clock.h"
 #include "../apps/show_host/cast/cast_program_clock.h"
@@ -17,6 +18,66 @@ void expect(bool ok, const char* message) {
         std::fprintf(stderr, "%s\n", message);
         std::exit(1);
     }
+}
+
+struct Picture { int64_t pts; };
+
+void pictureSelection() {
+    const Picture queue[]{{100'000}, {116'667}, {133'333}, {200'000}};
+    constexpr auto tolerance = VideoBuffer::toleranceUs;
+    expect(videoFramesDue(queue, 0, 0, true) == 0, "empty queue produced a picture");
+    expect(videoFramesDue(queue, 4, 0, false) == 0, "future picture rendered early");
+    expect(videoFramesDue(queue, 4, 0, true) == 1, "non-zero first PTS stopped startup");
+    expect(videoFramesDue(queue, 4, 116'666, false) == 2, "one microsecond cost a picture");
+    expect(videoFramesDue(queue, 4, 116'667 - tolerance, false) == 2,
+           "selection and coverage disagree at the tolerance boundary");
+    expect(videoFramesDue(queue, 4, 116'666 - tolerance, false) == 1,
+           "selected beyond the timestamp tolerance");
+    expect(videoFramesDue(queue + 2, 2, 116'667, false) == 0,
+           "unchanged cursor consumed a second picture");
+    expect(videoFramesDue(queue, 4, 150'000, false) == 3, "late selection retained an old picture");
+    expect(videoFramesDue(queue, 4, 500'000, false) == 4, "last picture was lost at EOS");
+}
+
+// Use the production selector and Cast PCM cursor, with a ready decoder queue.
+// These simulate timestamp quantization, not decoder or Surface throughput.
+void pictureCadence(int fps, int sourceRate, int sourceScale, int rounding, int expected) {
+    CastTiming clock(fps);
+    Picture queue[16];
+    int count = 0, presented = 0, skipped = 0;
+    int64_t next = 0, samples = 0, lastPts = -1;
+    for (int i = 0; i < 600 * fps; ++i) {
+        expect(clock.due(40'000'000'000'000 + int64_t(i) * 1'000'000'000 / fps),
+               "missed a Cast slot during picture selection");
+        while (count < 16) {
+            auto pts = std::llround(double(next) * 1'000'000 * sourceScale / sourceRate);
+            if (rounding == 1) pts += next % 2;
+            if (rounding == 2) pts = std::llround(double(pts) / 1000) * 1000;
+            queue[count++].pts = pts;
+            ++next;
+        }
+        const auto cursor = std::llround(double(samples) * 1'000'000 / 48'000);
+        const int due = videoFramesDue(queue, count, cursor, i == 0);
+        if (due) {
+            const auto pts = queue[due - 1].pts;
+            expect(pts > lastPts && pts <= cursor + VideoBuffer::toleranceUs,
+                   "picture selection repeated, reversed or exceeded tolerance");
+            lastPts = pts;
+            ++presented;
+            skipped += due - 1;
+            std::move(queue + due, queue + count, queue);
+            count -= due;
+        }
+        expect(clock.pts() * 48'000 == samples * 90'000, "picture selection moved Cast PTS");
+        samples += clock.pcmFrames(48'000);
+    }
+    if (presented != expected)
+        std::fprintf(stderr, "source=%d/%d cast=%d rounding=%d: pictures=%d expected=%d\n",
+                     sourceRate, sourceScale, fps, rounding, presented, expected);
+    expect(presented == expected, "timestamp rounding reduced the picture rate");
+    if (sourceRate == fps * sourceScale)
+        expect(skipped == 0, "timestamp rounding discarded a source picture");
+    expect(samples == 600 * 48'000, "picture selection changed PCM duration");
 }
 
 // Drive the real Windows clocks with the same decoded timeline as Android.
@@ -248,6 +309,13 @@ void castDecodeRecovery() {
 } // namespace
 
 int main() {
+    for (int fps : {60, 30})
+        for (int rounding : {0, 1, 2}) pictureCadence(fps, fps, 1, rounding, 600 * fps);
+    pictureCadence(60, 60'000, 1001, 0, 35'964);
+    pictureCadence(60, 30, 1, 0, 18'000);
+    pictureCadence(30, 60, 1, 0, 18'000);
+    pictureCadence(60, 120, 1, 0, 36'000);
+    pictureSelection();
     compareWindowsClocks();
     timedRefill();
     castDecodePressure();
