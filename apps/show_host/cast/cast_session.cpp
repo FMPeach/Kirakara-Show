@@ -595,7 +595,8 @@ void cast_load_keepalive_main(
         refresh_cast_keepalive_hud(cast);
         const auto submitted_frame = cast.frame_index;
         const auto frame_time_100ns = static_cast<std::int64_t>(
-            submitted_frame) * frame_duration_100ns;
+            submitted_frame * 10000000ULL * canvas.frame_rate_den
+                / canvas.frame_rate_num);
         if (cast_uses_compute_nv12(cast)) {
             const auto frame = cast.last_nv12_frame;
             if (frame && frame->texture) {
@@ -1640,7 +1641,8 @@ static void render_cast_compute_nv12_frame(
     const auto frame_duration_100ns = static_cast<std::int64_t>(
         10000000ULL * canvas.frame_rate_den / canvas.frame_rate_num);
     const auto frame_time_100ns = static_cast<std::int64_t>(
-        host.cast.frame_index) * frame_duration_100ns;
+        host.cast.frame_index * 10000000ULL * canvas.frame_rate_den
+            / canvas.frame_rate_num);
     const bool request_program_keyframe = candidate_is_current_program
         && !host.cast.lifecycle.program_ready_for(video_revision);
     const bool video_submitted = candidate && candidate->texture
@@ -1980,7 +1982,8 @@ void render_cast_frame(CastSession& cast) {
     const auto frame_duration_100ns = static_cast<std::int64_t>(
         10000000ULL * canvas.frame_rate_den / canvas.frame_rate_num);
     const auto frame_time_100ns = static_cast<std::int64_t>(
-        host.cast.frame_index) * frame_duration_100ns;
+        host.cast.frame_index * 10000000ULL * canvas.frame_rate_den
+            / canvas.frame_rate_num);
     auto* stage_texture = active_cast_stage_texture(host.cast);
     const bool request_program_keyframe = video_frame_on_time
         && !holding_last_complete_cast_frame

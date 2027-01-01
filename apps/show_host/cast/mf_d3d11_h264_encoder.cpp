@@ -936,8 +936,9 @@ struct MfD3D11H264Encoder::Impl {
             surface.compose_texture());
         auto* encoder_nv12 = static_cast<ID3D11Texture2D*>(
             surface.encoder_texture());
-        const auto correlation_id = duration > 0
-            ? static_cast<std::uint64_t>(timestamp / duration) : 0;
+        const auto correlation_id = static_cast<std::uint64_t>(std::llround(
+            static_cast<double>(timestamp) * config.frame_rate_num
+                / (10000000.0 * config.frame_rate_den)));
         if (!converter.convert(
                 composed_bgra_texture, compose_nv12, correlation_id)) {
             return false;
@@ -1660,10 +1661,10 @@ struct MfD3D11H264Encoder::Impl {
                     release(sample);
                     if (SUCCEEDED(hr)) {
                         if (diagnostics) {
-                            const auto correlation_id = next.duration > 0
-                                ? static_cast<std::uint64_t>(
-                                    next.timestamp / next.duration)
-                                : 0;
+                            const auto correlation_id = static_cast<std::uint64_t>(
+                                std::llround(
+                                    static_cast<double>(next.timestamp) * config.frame_rate_num
+                                        / (10000000.0 * config.frame_rate_den)));
                             diagnostics->record(
                                 CastPipelineEvent::encoder_process_input,
                                 correlation_id,
@@ -1729,10 +1730,10 @@ struct MfD3D11H264Encoder::Impl {
                     break;
                 }
                 if (diagnostics) {
-                    const auto correlation_id = next.duration > 0
-                        ? static_cast<std::uint64_t>(
-                            next.timestamp / next.duration)
-                        : 0;
+                    const auto correlation_id = static_cast<std::uint64_t>(
+                        std::llround(
+                            static_cast<double>(next.timestamp) * config.frame_rate_num
+                                / (10000000.0 * config.frame_rate_den)));
                     diagnostics->record(
                         CastPipelineEvent::encoder_process_input,
                         correlation_id,
