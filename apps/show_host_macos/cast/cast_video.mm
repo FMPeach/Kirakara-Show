@@ -3,6 +3,8 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <cstddef>
@@ -17,9 +19,7 @@ namespace kirakara::show::macos {
 
 namespace {
 
-constexpr int32_t kTargetBitrateBitsPerSec = 5000000;
-constexpr int32_t kDataRateLimitBytesPerSec = 750000;
-constexpr double kKeyFrameIntervalSeconds = 1.0;
+constexpr double kKeyFrameIntervalSeconds = 0.5;
 constexpr int32_t kPtsTimeScale = 90000;
 
 template <typename T>
@@ -80,7 +80,7 @@ bool set_property_int32(VTCompressionSessionRef session,
     if (status == noErr) {
         return true;
     }
-    return !required || status == kVTPropertyNotSupportedErr;
+    return !required || (!TARGET_OS_OSX && status == kVTPropertyNotSupportedErr);
 }
 
 bool set_property_double(VTCompressionSessionRef session,
@@ -95,7 +95,7 @@ bool set_property_double(VTCompressionSessionRef session,
     if (status == noErr) {
         return true;
     }
-    return !required || status == kVTPropertyNotSupportedErr;
+    return !required || (!TARGET_OS_OSX && status == kVTPropertyNotSupportedErr);
 }
 
 bool set_property_bool(VTCompressionSessionRef session,
@@ -107,7 +107,7 @@ bool set_property_bool(VTCompressionSessionRef session,
     if (status == noErr) {
         return true;
     }
-    return !required || status == kVTPropertyNotSupportedErr;
+    return !required || (!TARGET_OS_OSX && status == kVTPropertyNotSupportedErr);
 }
 
 void append_start_code(std::vector<uint8_t>& out) {
@@ -214,6 +214,7 @@ struct CastVideo::Impl {
     bool start(unsigned width,
                unsigned height,
                unsigned fps,
+               bool& software,
                std::function<void(std::vector<uint8_t>, int64_t, bool)> output) {
         if (width == 0 || height == 0 || fps == 0 || !output) {
             return false;
@@ -227,6 +228,30 @@ struct CastVideo::Impl {
         std::lock_guard<std::mutex> lock(session_mutex_);
         stop_locked();
 
+        if (fps == 60 && !prepare(width, height, fps, 6000000, true)) {
+            NSLog(@"Kirakara Cast: 1080p60 hardware unavailable, trying 1080p30");
+            fps = 30;
+        }
+        if (fps != 60) {
+#if TARGET_OS_OSX
+            software = software || !prepare(width, height, fps, 4500000, true);
+            if (software && !prepare(width, height, fps, 4000000, false)) return false;
+#else
+            software = false;
+            if (!prepare(width, height, fps, 4500000, true)) return false;
+#endif
+        }
+#if TARGET_OS_OSX
+        NSLog(@"Kirakara Cast: H.264 %ux%u@%u %@", width, height, fps,
+              software ? @"software" : @"hardware");
+#endif
+        fps_ = fps;
+        output_ = std::move(output);
+        return true;
+    }
+
+    bool prepare(unsigned width, unsigned height, unsigned fps,
+                 int32_t bitrate, [[maybe_unused]] bool hardware) {
         ScopedCF<CFMutableDictionaryRef> encoder_spec(CFDictionaryCreateMutable(
             kCFAllocatorDefault,
             0,
@@ -235,10 +260,20 @@ struct CastVideo::Impl {
         if (!encoder_spec) {
             return false;
         }
+#if TARGET_OS_OSX
         CFDictionarySetValue(
             encoder_spec.get(),
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-            kCFBooleanTrue);
+            hardware ? kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+                     : kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+            hardware ? kCFBooleanTrue : kCFBooleanFalse);
+#elif !TARGET_OS_SIMULATOR
+        if (@available(iOS 17.4, *)) {
+            CFDictionarySetValue(
+                encoder_spec.get(),
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+                kCFBooleanTrue);
+        }
+#endif
 
         ScopedCF<CFMutableDictionaryRef> source_attrs(CFDictionaryCreateMutable(
             kCFAllocatorDefault,
@@ -275,9 +310,6 @@ struct CastVideo::Impl {
             kCVPixelBufferIOSurfacePropertiesKey,
             io_surface_props.get());
 
-        output_ = std::move(output);
-        fps_ = fps;
-
         VTCompressionSessionRef new_session = nullptr;
         const OSStatus create_status = VTCompressionSessionCreate(
             kCFAllocatorDefault,
@@ -291,16 +323,12 @@ struct CastVideo::Impl {
             this,
             &new_session);
         if (create_status != noErr || !new_session) {
-            output_ = {};
-            fps_ = 0;
             return false;
         }
 
         const auto fail_setup = [&]() {
             VTCompressionSessionInvalidate(new_session);
             CFRelease(new_session);
-            output_ = {};
-            fps_ = 0;
             return false;
         };
 
@@ -325,7 +353,7 @@ struct CastVideo::Impl {
         if (!set_property_int32(
                 new_session,
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                static_cast<int32_t>(fps),
+                static_cast<int32_t>(fps * kKeyFrameIntervalSeconds),
                 true)) {
             return fail_setup();
         }
@@ -339,12 +367,12 @@ struct CastVideo::Impl {
         if (!set_property_int32(
                 new_session,
                 kVTCompressionPropertyKey_AverageBitRate,
-                kTargetBitrateBitsPerSec,
+                bitrate,
                 true)) {
             return fail_setup();
         }
 
-        auto rate_limit_bytes = make_cf_int32(kDataRateLimitBytesPerSec);
+        auto rate_limit_bytes = make_cf_int32(bitrate * 6 / 5 / 8);
         auto rate_limit_seconds = make_cf_double(1.0);
         if (rate_limit_bytes && rate_limit_seconds) {
             const void* limits[] = {
@@ -361,11 +389,13 @@ struct CastVideo::Impl {
             }
         }
 
-        set_property_int32(
-            new_session,
-            kVTCompressionPropertyKey_ExpectedFrameRate,
-            static_cast<int32_t>(fps),
-            false);
+        if (!set_property_int32(
+                new_session,
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                static_cast<int32_t>(fps),
+                TARGET_OS_OSX)) {
+            return fail_setup();
+        }
         set_property_int32(
             new_session,
             kVTCompressionPropertyKey_MaxFrameDelayCount,
@@ -442,7 +472,7 @@ struct CastVideo::Impl {
         VTEncodeInfoFlags info_flags = 0;
         const OSStatus status = VTCompressionSessionEncodeFrame(
             session_, frame, pts, duration, frame_props, nullptr, &info_flags);
-        return status == noErr;
+        return status == noErr && (info_flags & kVTEncodeInfo_FrameDropped) == 0;
     }
 
     static void output_callback(void* output_callback_refcon,
@@ -544,6 +574,13 @@ struct CastVideo::Impl {
             }
 
             const uint8_t nal_type = raw_bytes[offset] & 0x1FU;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+            if (annex_b.empty() && nal_type != 9) {
+                append_start_code(annex_b);
+                annex_b.push_back(0x09);
+                annex_b.push_back(0xf0);
+            }
+#endif
             if (keyframe && has_format_param_sets && !emitted_param_sets
                     && nal_type != 9) {
                 emitted_param_sets =
@@ -583,7 +620,13 @@ bool CastVideo::start(
     unsigned height,
     unsigned fps,
     std::function<void(std::vector<uint8_t>, int64_t, bool)> output) {
-    return impl_ && impl_->start(width, height, fps, std::move(output));
+    bool software = fps == 30 && frame_rate_ == 30 && !software_;
+    if (!impl_ || !impl_->start(width, height, fps, software, std::move(output))) {
+        return false;
+    }
+    frame_rate_ = impl_->fps_;
+    software_ = software;
+    return true;
 }
 
 bool CastVideo::encode(CVPixelBufferRef frame,

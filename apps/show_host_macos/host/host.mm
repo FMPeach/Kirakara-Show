@@ -20,6 +20,9 @@ using namespace kirakara::show::macos;
 using Text = const char16_t*;
 using LanCallback = void (*)(void*, uint64_t, bool);
 
+constexpr uint32_t kFrameWidth = 1920;
+constexpr uint32_t kFrameHeight = 1080;
+
 struct QueueItem {
     Text title, artist;
 };
@@ -109,6 +112,9 @@ struct Host {
     std::shared_ptr<Stage> stage = idle;
     std::unique_ptr<Audience> audience;
     std::unique_ptr<Cast> cast;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    bool airplay_active{};
+#endif
     Buffer video, background;
     host::HudState hud;
     host::HudActionEvent action;
@@ -119,6 +125,7 @@ struct Host {
     LanCallback callback{};
     void* context{};
     uint64_t network_revision{};
+    bool lan_available{true};
     bool hold_previous{};
     bool closed{};
 
@@ -141,6 +148,9 @@ struct Host {
     }
 
     std::unique_ptr<Cast> take_cast() {
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        airplay_active = false;
+#endif
         if (cast && playback.media) playback.media->set_casting(false);
         return std::move(cast);
     }
@@ -166,12 +176,21 @@ struct Host {
         hold_previous = seamless && video.pixels && next->media->width() > 0;
         video.reset();
         playback.replace(next->media);
-        if (cast && cast->port()) playback.media->set_casting(true);
+        if (cast && cast->port()) {
+            playback.media->set_casting(true);
+#ifdef KIRAKARA_BUILD_IOS_HOST
+            if (airplay_active) playback.media->set_airplay_active(true);
+#endif
+        }
         stage = std::move(next->stage);
         return true;
     }
 
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    CVPixelBufferRef render(bool audience_frame, CVPixelBufferRef previous = nullptr) {
+#else
     CVPixelBufferRef render(bool audience_frame) {
+#endif
         @autoreleasepool {
             std::lock_guard drawing(render_mutex);
             std::unique_lock lock(mutex);
@@ -185,18 +204,27 @@ struct Host {
                     video.reset(pixels);
                     hold_previous = false;
                 }
-                if (hold_previous && position < 1.0) return nullptr;
+                if (hold_previous && position < 1.0) {
+#ifdef KIRAKARA_BUILD_IOS_HOST
+                    if (previous && !media->failed()) return CVPixelBufferRetain(previous);
+#endif
+                    return nullptr;
+                }
             }
             Frame frame;
             Buffer source;
             source.reset(CVPixelBufferRetain(media ? video.pixels : background.pixels));
             frame.video = source.pixels;
-            frame.width = audience_frame ? 1920 : 1280;
-            frame.height = audience_frame ? 1080 : 720;
+            frame.width = kFrameWidth;
+            frame.height = kFrameHeight;
             frame.time = std::max(0.0, position + playback.offset);
             frame.audience = audience_frame;
+            frame.static_program = state != host::State::playing;
             if (audience_frame) {
                 frame.hud = hud;
+                if (!lan_available || (frame.hud.qr && frame.hud.qr->network_revision != network_revision)) {
+                    frame.hud.qr.reset();
+                }
                 frame.announcement = announcement;
                 frame.action = action;
                 frame.clock = {playback.instance, playback.discontinuity, position,
@@ -259,14 +287,16 @@ void* show_host_create_with_font_directory(Text directory) {
         LanCallback callback;
         void* context;
         uint64_t revision;
+        const bool available = nw_path_get_status(path) == nw_path_status_satisfied;
         {
             std::lock_guard lock(host->mutex);
             if (host->closed || !host->callback) return;
             callback = host->callback;
             context = host->context;
             revision = ++host->network_revision;
+            host->lan_available = available;
         }
-        callback(context, revision, nw_path_get_status(path) == nw_path_status_satisfied);
+        callback(context, revision, available);
     });
     std::lock_guard lock(registry_mutex);
     void* handle = reinterpret_cast<void*>(++next_id);
@@ -302,10 +332,17 @@ bool show_host_start_cast_stream(void* handle, uint16_t port) {
     auto host = lookup(handle);
     if (!host) return false;
     std::weak_ptr<Host> weak = host;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    auto render = [weak](CVPixelBufferRef previous) -> CVPixelBufferRef {
+        auto current = weak.lock();
+        return current ? current->render(true, previous) : nullptr;
+    };
+#else
     auto render = [weak]() -> CVPixelBufferRef {
         auto current = weak.lock();
         return current ? current->render(true) : nullptr;
     };
+#endif
     auto audio = [weak](float* samples, unsigned frames) {
         if (auto current = weak.lock()) {
             std::lock_guard lock(current->mutex);
@@ -342,6 +379,17 @@ uint16_t show_host_get_cast_stream_port(void* handle) {
 void show_host_stop_cast_stream(void* handle) {
     access_host(handle, [](Host& h) { return h.take_cast(); });
 }
+
+#ifdef KIRAKARA_BUILD_IOS_HOST
+bool show_host_set_airplay_active(void* handle, uint16_t port, bool active) {
+    return access_host(handle, [port, active](Host& h) {
+        if (!port || !h.cast || h.cast->port() != port) return false;
+        h.airplay_active = active;
+        if (h.playback.media) h.playback.media->set_airplay_active(active);
+        return true;
+    });
+}
+#endif
 
 bool show_host_load_with_options(void* handle, Text video, Text lyric, Text vocal,
         Text accompaniment, int clock, int transition) {
@@ -451,8 +499,17 @@ bool show_host_is_buffering(void* handle) {
     });
 }
 
-uint32_t show_host_get_width(void* handle) { return lookup(handle) ? 1280 : 0; }
-uint32_t show_host_get_height(void* handle) { return lookup(handle) ? 720 : 0; }
+#if defined(kirakara_host_EXPORTS)
+bool show_host_playback_failed(void* handle) {
+    return access_host(handle, [](Host& h) {
+        const auto& media = h.playback.media;
+        return media && media->failed();
+    });
+}
+#endif
+
+uint32_t show_host_get_width(void* handle) { return lookup(handle) ? kFrameWidth : 0; }
+uint32_t show_host_get_height(void* handle) { return lookup(handle) ? kFrameHeight : 0; }
 
 CVPixelBufferRef show_host_copy_preview(void* handle) {
     auto host = lookup(handle);
@@ -551,7 +608,7 @@ bool show_host_set_idle_background_image(void* handle, Text path) {
         if (CVPixelBufferCreate(nullptr, image.extent.size.width, image.extent.size.height,
                 kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &pixels) != kCVReturnSuccess)
             return false;
-        [[CIContext context] render:image toCVPixelBuffer:pixels];
+        [[CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @YES}] render:image toCVPixelBuffer:pixels];
         h.background.reset(pixels);
         return true;
     });

@@ -6,7 +6,12 @@
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#endif
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -19,8 +24,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr unsigned kSampleRate = 48000;
 constexpr unsigned kPacketFrames = 1024;
-constexpr int64_t kPacketTicks = kPacketFrames * 90000 / kSampleRate;
-constexpr int64_t kVideoTicks = 90000 / 30;
+constexpr int64_t kTicksPerSecond = 90000;
+constexpr int64_t kPacketTicks = kPacketFrames * kTicksPerSecond / kSampleRate;
+constexpr unsigned kPreferredFps = 60;
+constexpr unsigned kFallbackFps = 30;
 constexpr OSStatus kMorePcmNeeded = 'wait';
 
 struct Input {
@@ -44,15 +51,72 @@ struct Cast::Impl {
     CastHttp http;
     std::mutex mutex;
     MpegTsMuxer mux;
+    int64_t video_ticks{};
+    std::atomic<Clock::time_point> last_video_output{};
     CastVideo video;
     AudioConverterRef audio{};
     std::atomic<bool> running{};
     std::thread worker;
+#if TARGET_OS_IOS
+    enum class State { pending, foreground, inactive, background };
+    std::shared_ptr<std::atomic<State>> state = std::make_shared<std::atomic<State>>(State::pending);
+    NSArray* observers{};
+
+    void observe_background() {
+        auto status = state;
+        auto observe = ^id(NSNotificationName name, State next) {
+            return [NSNotificationCenter.defaultCenter addObserverForName:name
+                object:nil queue:nil usingBlock:^(NSNotification*) {
+                    if (status->load() != State::background) status->store(next);
+                }];
+        };
+        observers = @[
+            observe(UIApplicationWillResignActiveNotification, State::inactive),
+            observe(UIApplicationDidBecomeActiveNotification, State::foreground),
+            observe(UIApplicationDidEnterBackgroundNotification, State::background)
+        ];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            auto pending = State::pending;
+            auto initial = State::inactive;
+            const auto application = UIApplication.sharedApplication.applicationState;
+            if (application == UIApplicationStateActive) initial = State::foreground;
+            if (application == UIApplicationStateBackground) initial = State::background;
+            status->compare_exchange_strong(pending, initial);
+        });
+    }
+#endif
 
     ~Impl() {
         running = false;
         if (worker.joinable()) worker.join();
+#if TARGET_OS_IOS
+        for (id observer in observers) [NSNotificationCenter.defaultCenter removeObserver:observer];
+#endif
         if (audio) AudioConverterDispose(audio);
+    }
+
+    bool prepare_video(unsigned fps) {
+        auto output = [this](std::vector<uint8_t> data, int64_t pts, bool keyframe) {
+            last_video_output = Clock::now();
+            std::lock_guard lock(mutex);
+            std::vector<uint8_t> packets;
+            mux.append_video_access_unit(data.data(), data.size(), pts, keyframe, packets);
+#ifdef KIRAKARA_BUILD_IOS_HOST
+            http.publish_video(std::move(packets), pts, keyframe);
+#else
+            http.publish(std::move(packets), keyframe);
+#endif
+        };
+        if (!video.start(1920, 1080, fps, std::move(output))) {
+            NSLog(@"Kirakara Cast: H.264 initialization failed");
+            return false;
+        }
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (video_ticks) http.discard_partial_segment();
+#endif
+        video_ticks = kTicksPerSecond / (video.frame_rate() ? video.frame_rate() : fps);
+        last_video_output = Clock::now();
+        return true;
     }
 
     bool prepare_audio() {
@@ -87,36 +151,109 @@ struct Cast::Impl {
         std::lock_guard lock(mutex);
         std::vector<uint8_t> packets;
         mux.append_audio_frame(frame.data(), frame.size(), pts, packets);
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        http.publish_audio(std::move(packets), pts);
+#else
         http.publish(std::move(packets), false);
+#endif
         return true;
     }
 
     void run(const Render& render, const ReadAudio& read, const std::function<void()>& on_failure) {
+#if TARGET_OS_IOS
+        while (running && state->load() == State::pending) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+#endif
         const auto start = Clock::now();
-        using Ticks = std::chrono::duration<int64_t, std::ratio<1, 90000>>;
+        using Ticks = std::chrono::duration<int64_t, std::ratio<1, kTicksPerSecond>>;
+        const auto elapsed = [start] {
+            return std::chrono::duration_cast<Ticks>(Clock::now() - start).count();
+        };
         int64_t next_video = 0;
         int64_t next_audio = 0;
         bool request_key = true;
+        auto encoding_since = start;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        CVPixelBufferRef previous = nullptr;
+        auto last_render = start;
+#endif
         while (running) {
             @autoreleasepool {
-                const auto now = std::chrono::duration_cast<Ticks>(Clock::now() - start).count();
-                if (now - next_audio > 9000) next_audio = now;
-                if (now >= next_audio) {
-                    if (!encode_audio(read, next_audio)) break;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+                if (!http.port()) break;
+#endif
+#if TARGET_OS_IOS
+                if (state->load() == State::background) break;
+#endif
+                const auto audio_now = elapsed();
+                if (audio_now - next_audio > kTicksPerSecond / 10) {
+                    next_audio = audio_now - audio_now % kPacketTicks;
+                }
+                bool audio_ok = true;
+                while (running && audio_ok && audio_now >= next_audio) {
+                    audio_ok = encode_audio(read, next_audio);
                     next_audio += kPacketTicks;
                 }
+                if (!audio_ok || !running) break;
+                const auto now = elapsed();
                 if (now >= next_video) {
-                    next_video = now - now % kVideoTicks;
-                    if (auto pixels = render()) {
+                    next_video += (now - next_video) / video_ticks * video_ticks;
+#if TARGET_OS_IOS
+                    const auto activity = state->load();
+                    if (activity == State::background) break;
+                    if (activity == State::inactive) last_render = Clock::now();
+                    auto pixels = activity == State::foreground ? render(previous) : nullptr;
+#elif defined(KIRAKARA_BUILD_IOS_HOST)
+                    auto pixels = render(previous);
+#else
+                    auto pixels = render();
+#endif
+#ifdef KIRAKARA_BUILD_IOS_HOST
+                    if (pixels) {
+                        last_render = Clock::now();
+                        if (previous) CVPixelBufferRelease(previous);
+                        previous = CVPixelBufferRetain(pixels);
+                    } else if (Clock::now() - last_render >= std::chrono::seconds(5)) {
+                        break;
+                    } else if (previous) {
+                        pixels = CVPixelBufferRetain(previous);
+                    }
+#endif
+                    const bool rendered = pixels != nullptr;
+                    if (pixels) {
                         request_key = !video.encode(pixels, next_video, request_key);
                         CVPixelBufferRelease(pixels);
                     }
-                    next_video += kVideoTicks;
+                    {
+                        const auto current = Clock::now();
+                        const auto last_output = last_video_output.load();
+                        if (!rendered) {
+                            encoding_since = current;
+                            request_key = true;
+                        }
+                        if (current - last_output >= std::chrono::seconds(5)) {
+                            NSLog(@"Kirakara Cast: no video output for 5 seconds");
+                            break;
+                        }
+                        if (current - std::max(encoding_since, last_output) >= std::chrono::seconds(1)) {
+                            NSLog(@"Kirakara Cast: H.264 output stalled");
+#ifdef KIRAKARA_BUILD_IOS_HOST
+                            if (video_ticks >= kTicksPerSecond / kFallbackFps) break;
+#endif
+                            if (!running || video.using_software() || !prepare_video(kFallbackFps)) break;
+                            request_key = true;
+                        }
+                    }
+                    next_video += video_ticks;
                 }
-                std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(
+                std::this_thread::sleep_until(start + std::chrono::ceil<Clock::duration>(
                     Ticks(std::min(next_audio, next_video))));
             }
         }
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (previous) CVPixelBufferRelease(previous);
+#endif
         http.stop();
         if (running.exchange(false)) on_failure();
     }
@@ -127,17 +264,20 @@ Cast::~Cast() = default;
 
 bool Cast::start(uint16_t port, Render render, ReadAudio read, std::function<void()> on_failure) {
     auto* state = impl_.get();
-    auto output = [state](std::vector<uint8_t> data, int64_t pts, bool keyframe) {
-        std::lock_guard lock(state->mutex);
-        std::vector<uint8_t> packets;
-        state->mux.append_video_access_unit(data.data(), data.size(), pts, keyframe, packets);
-        state->http.publish(std::move(packets), keyframe);
-    };
-    if (!state->prepare_audio() || !state->video.start(1920, 1080, 30, output) ||
+    if (!state->prepare_audio() || !state->prepare_video(kPreferredFps) ||
         !state->http.start(port)) return false;
+#if TARGET_OS_IOS
+    state->observe_background();
+#endif
     state->running = true;
-    state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read),
-                                std::move(on_failure));
+    try {
+        state->worker = std::thread(&Impl::run, state, std::move(render), std::move(read),
+                                    std::move(on_failure));
+    } catch (...) {
+        state->running = false;
+        state->http.stop();
+        return false;
+    }
     return true;
 }
 

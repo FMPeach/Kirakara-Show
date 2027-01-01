@@ -28,11 +28,15 @@ public:
     void set_key(int semitones);
     bool set_track(int index);
     void set_casting(bool enabled);
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    void set_airplay_active(bool active);
+#endif
     void read_cast_audio(float* stereo, unsigned frames);
 
     double position() const;
     double duration() const;
     bool ended() const;
+    bool failed() const;
     bool buffering() const;
     unsigned width() const;
     unsigned height() const;

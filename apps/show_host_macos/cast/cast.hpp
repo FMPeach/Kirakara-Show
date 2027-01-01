@@ -10,7 +10,11 @@ namespace kirakara::show::macos {
 
 class Cast {
 public:
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    using Render = std::function<CVPixelBufferRef(CVPixelBufferRef)>;
+#else
     using Render = std::function<CVPixelBufferRef()>;
+#endif
     using ReadAudio = std::function<void(float*, unsigned)>;
 
     Cast();

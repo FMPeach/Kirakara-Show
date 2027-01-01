@@ -129,8 +129,8 @@
 namespace kirakara::show::macos {
 namespace {
 
-constexpr std::uint64_t kFrameIntervalNs = 33'333'333ULL;
-constexpr std::uint64_t kFrameLeewayNs = 4'000'000ULL;
+constexpr std::uint64_t kFrameIntervalNs = NSEC_PER_SEC / 60;
+constexpr std::uint64_t kFrameLeewayNs = 2 * NSEC_PER_MSEC;
 
 struct DisplayRect {
     int x{0};
@@ -445,7 +445,8 @@ void apply_frame_on_main(const std::shared_ptr<State>& state, CVPixelBufferRef f
     if (frame == nullptr) {
         return;
     }
-    if (state->view == nil) {
+    if (state->view == nil ||
+        (state->displayed_frame == frame && state->view.displayLayer.contents != nil)) {
         CVPixelBufferRelease(frame);
         return;
     }

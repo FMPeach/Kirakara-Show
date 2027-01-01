@@ -3,7 +3,7 @@
 #include "signalsmith-stretch.h"
 
 #import <AVFoundation/AVFoundation.h>
-#import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudioTypes/CoreAudioTypes.h>
 #import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -13,7 +13,6 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -21,10 +20,12 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <array>
+#include <mutex>
 
 namespace kirakara::show::macos {
 namespace {
@@ -49,6 +50,7 @@ struct CallbackState {
     std::atomic<bool> video_ended{false};
     std::atomic<bool> audio_ended{false};
     std::atomic<bool> secondary_audio_ended{false};
+    std::atomic<bool> failed[3]{};
     std::atomic<bool> video_drift_seek_in_flight{false};
     std::atomic<std::uint64_t> seek_generation{0};
     std::atomic<std::uint64_t> completed_video_seek_generation{0};
@@ -72,6 +74,9 @@ struct CastSamples {
     std::array<Sample, rate> ring;
     std::mutex mutex;
     int64_t cursor{-1};
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    int64_t last_position{-1};
+#endif
     std::atomic<bool> enabled{};
 
     void capture(const AudioBufferList& buffers, CMItemCount frames,
@@ -106,12 +111,20 @@ struct CastSamples {
     void reset() {
         std::lock_guard lock(mutex);
         cursor = -1;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        last_position = -1;
+#endif
         for (auto& sample : ring) sample.time = -1;
     }
 
     void read(double position, float gain, float* output, unsigned frames) {
         std::lock_guard lock(mutex);
         const auto now = std::max(0LL, std::llround(position * rate));
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (now <= last_position) return;
+        last_position = now;
+        if (cursor > now + rate / 15) return;
+#endif
         if (cursor < 0 || std::abs(now - cursor) > rate / 15) cursor = now;
         for (unsigned i = 0; i < frames; ++i, ++cursor) {
             const auto& sample = ring[cursor % rate];
@@ -573,6 +586,7 @@ PreparedAsset prepare_asset(const std::string& path,
 - (instancetype)initWithState:(std::shared_ptr<kirakara::show::macos::CallbackState>)state
                          kind:(int)kind;
 - (void)handleDidPlayToEnd:(NSNotification*)notification;
+- (void)handleFailure:(NSNotification*)notification;
 @end
 
 @implementation KirakaraMediaItemObserver
@@ -585,6 +599,10 @@ PreparedAsset prepare_asset(const std::string& path,
         _kind = kind;
     }
     return self;
+}
+
+- (void)handleFailure:(NSNotification*)notification {
+    if (_state && _state->active.load()) _state->failed[_kind].store(true);
 }
 
 - (void)handleDidPlayToEnd:(NSNotification*)notification {
@@ -608,6 +626,9 @@ struct Media::Impl {
     bool wants_playing{false};
     int clock_mode{kClockAudioMaster};
     int volume_percent{100};
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    bool airplay_active{};
+#endif
     int key_semitones{0};
     int active_track{kTrackVocal};
     bool has_separate_audio{false};
@@ -826,7 +847,12 @@ struct Media::Impl {
     }
 
     void apply_volume_and_mute() {
-        const float gain = tap_state->cast.enabled ? 0.0f : volume_percent / 100.0f;
+        float gain = volume_percent / 100.0f;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+        if (airplay_active) gain = 0.0f;
+#else
+        if (tap_state->cast.enabled) gain = 0.0f;
+#endif
         if (has_separate_audio) {
             if (video_player) {
                 video_player.muted = YES;
@@ -860,6 +886,10 @@ struct Media::Impl {
         [[NSNotificationCenter defaultCenter] addObserver:slot
                                                  selector:@selector(handleDidPlayToEnd:)
                                                      name:AVPlayerItemDidPlayToEndTimeNotification
+                                                   object:item];
+        [[NSNotificationCenter defaultCenter] addObserver:slot
+                                                 selector:@selector(handleFailure:)
+                                                     name:AVPlayerItemFailedToPlayToEndTimeNotification
                                                    object:item];
     }
 
@@ -1413,6 +1443,11 @@ struct Media::Impl {
                 attach_observer(video_item, video_observer, 0);
             }
 
+#if TARGET_OS_IOS
+            video_player.allowsExternalPlayback = NO;
+            audio_player.allowsExternalPlayback = NO;
+            secondary_audio_player.allowsExternalPlayback = NO;
+#endif
             apply_volume_and_mute();
             loaded = (video_player != nil || audio_player != nil);
             return loaded;
@@ -1641,13 +1676,18 @@ struct Media::Impl {
         }
     }
 
+    bool failed() const {
+        if (!loaded || !callback_state) return false;
+        const auto audio = active_separate_audio_item();
+        return video_player.status == AVPlayerStatusFailed || video_item.status == AVPlayerItemStatusFailed ||
+            callback_state->failed[0].load() || (audio && (
+                active_separate_audio_player().status == AVPlayerStatusFailed ||
+                audio.status == AVPlayerItemStatusFailed ||
+                callback_state->failed[audio == secondary_audio_item ? 2 : 1].load()));
+    }
+
     bool ended() const {
         if (!loaded || !callback_state) return false;
-        if ((needs_joint_start() || joint_start) &&
-            (video_item.status == AVPlayerItemStatusFailed ||
-             active_separate_audio_item().status == AVPlayerItemStatusFailed)) {
-            return true;
-        }
         if (is_master_seek_in_flight()) return false;
         if (using_video_master()) {
             return callback_state->video_ended.load(std::memory_order_acquire);
@@ -1660,7 +1700,7 @@ struct Media::Impl {
 
     bool buffering() {
         @autoreleasepool {
-            if (!loaded || !wants_playing || ended()) return false;
+            if (!loaded || !wants_playing || failed() || ended()) return false;
             sync_players();
             AVPlayer* master_player = using_video_master() ? video_player : active_separate_audio_player();
             AVPlayerItem* master_item = using_video_master() ? video_item : active_separate_audio_item();
@@ -1793,11 +1833,27 @@ void Media::set_casting(bool enabled) {
     auto& samples = impl_->tap_state->cast;
     samples.enabled = enabled;
     samples.reset();
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    if (!enabled) set_airplay_active(false);
+#else
+    impl_->apply_volume_and_mute();
+#endif
+}
+
+#ifdef KIRAKARA_BUILD_IOS_HOST
+void Media::set_airplay_active(bool active) {
+    if (!impl_) return;
+    impl_->airplay_active = active;
     impl_->apply_volume_and_mute();
 }
+#endif
 
 void Media::read_cast_audio(float* stereo, unsigned frames) {
     if (!impl_ || !impl_->wants_playing || impl_->is_master_seek_in_flight() || buffering()) return;
+#ifdef KIRAKARA_BUILD_IOS_HOST
+    AVPlayer* audio = impl_->has_separate_audio ? impl_->active_separate_audio_player() : impl_->video_player;
+    if (ended() || audio.timeControlStatus != AVPlayerTimeControlStatusPlaying) return;
+#endif
     impl_->tap_state->cast.read(position(), impl_->volume_percent / 100.0f, stereo, frames);
 }
 
@@ -1822,7 +1878,11 @@ double Media::duration() const {
 }
 
 bool Media::ended() const {
-    return impl_ ? impl_->ended() : false;
+    return impl_ && (impl_->failed() || impl_->ended());
+}
+
+bool Media::failed() const {
+    return impl_ && impl_->failed();
 }
 
 bool Media::buffering() const {
